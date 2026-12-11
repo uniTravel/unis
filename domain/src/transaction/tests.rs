@@ -1,9 +1,8 @@
 use crate::{
     tests::{less_great, less_great_equal},
     transaction::{
-        Transaction, TransactionCommand, change_limit, deposit, init, open,
-        set_limit, set_trans_limit, transfer_in, transfer_out,
-        withdraw,
+        Transaction, TransactionCommand, change_limit, deposit, init, open, set_limit,
+        set_trans_limit, transfer_in, transfer_out, withdraw,
     },
 };
 use proptest::prelude::*;
@@ -19,30 +18,16 @@ pub struct RefTransaction {
 }
 
 impl RefTransaction {
-    fn can_create(&self) -> bool {
+    fn is_init(&self) -> bool {
         self.account_code.is_empty()
     }
 
-    fn can_set_limit(&self) -> bool {
+    fn is_opened(&self) -> bool {
         !self.account_code.is_empty() && self.limit == 0
     }
 
-    fn can_transaction(&self) -> bool {
+    fn is_active(&self) -> bool {
         self.limit > 0 && self.trans_limit > 0
-    }
-
-    fn can_transition(&self, transition: &TransactionCommand) -> bool {
-        match transition {
-            TransactionCommand::InitPeriod(_) => self.can_create(),
-            TransactionCommand::OpenPeriod(_) => self.can_create(),
-            TransactionCommand::SetLimit(_) => self.can_set_limit(),
-            TransactionCommand::ChangeLimit(_) => self.can_transaction(),
-            TransactionCommand::SetTransLimit(_) => self.can_transaction(),
-            TransactionCommand::Deposit(_) => self.can_transaction(),
-            TransactionCommand::Withdraw(_) => self.can_transaction(),
-            TransactionCommand::TransferOut(_) => self.can_transaction(),
-            TransactionCommand::TransferIn(_) => self.can_transaction(),
-        }
     }
 }
 
@@ -67,25 +52,23 @@ impl ReferenceStateMachine for RefTransaction {
                 limit: 0,
                 trans_limit: 0,
                 balance: 0,
-            } if state.can_create() => prop_oneof![
+            } if state.is_init() => prop_oneof![
                 init().prop_map(TransactionCommand::InitPeriod),
                 open().prop_map(TransactionCommand::OpenPeriod)
             ]
             .boxed(),
             RefTransaction {
-                account_code: _,
+                account_code,
                 limit: 0,
                 trans_limit: 0,
                 balance: 0,
-            } if state.can_set_limit() => set_limit()
-                .prop_map(TransactionCommand::SetLimit)
-                .boxed(),
+            } if state.is_opened() => set_limit().prop_map(TransactionCommand::SetLimit).boxed(),
             RefTransaction {
-                account_code: _,
+                account_code,
                 limit,
                 trans_limit,
-                balance: _,
-            } if state.can_transaction() => prop_oneof![
+                balance,
+            } if state.is_active() => prop_oneof![
                 change_limit().prop_map(TransactionCommand::ChangeLimit),
                 set_trans_limit().prop_map(TransactionCommand::SetTransLimit),
                 deposit().prop_map(TransactionCommand::Deposit),
@@ -142,7 +125,7 @@ impl ReferenceStateMachine for RefTransaction {
     }
 
     fn preconditions(state: &Self::State, transition: &Self::Transition) -> bool {
-        (match transition {
+        match transition {
             TransactionCommand::ChangeLimit(com) => com.limit != state.limit,
             TransactionCommand::SetTransLimit(com) => {
                 com.trans_limit <= state.limit && com.trans_limit != state.trans_limit
@@ -156,7 +139,7 @@ impl ReferenceStateMachine for RefTransaction {
             }
             TransactionCommand::TransferIn(com) => com.amount <= state.trans_limit,
             _ => true,
-        }) && state.can_transition(transition)
+        }
     }
 }
 

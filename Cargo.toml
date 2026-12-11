@@ -4,14 +4,11 @@ members = [
     "unis",
     "unis-macros",
     "unis-kafka",
-    "unis-utils",
     "domain",
-    "bank/kafka-init",
-    "bank/kafka-projector",
     "bank/kafka-subscriber",
     "bank/kafka-sender",
 ]
-default-members = ["unis", "unis-macros", "unis-kafka", "unis-utils"]
+default-members = ["unis", "unis-macros", "unis-kafka"]
 
 [workspace.package]
 edition = "2024"
@@ -20,10 +17,9 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/uniTravel/unis"
 
 [workspace.dependencies]
-unis = { version = "0.2.0", path = "./unis" }
-unis-kafka = { version = "0.2.0", path = "./unis-kafka" }
-unis-macros = { version = "0.2.0", path = "./unis-macros" }
-unis-utils = { version = "0.1.1", path = "./unis-utils" }
+unis = { version = "0.3.0", path = "./unis" }
+unis-kafka = { version = "0.3.0", path = "./unis-kafka" }
+unis-macros = { version = "0.3.0", path = "./unis-macros" }
 
 # 基础
 uuid = { version = "1", features = ["v4", "serde"] }
@@ -33,31 +29,38 @@ dashmap = "6"
 crossbeam = "0.8"
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 rkyv = { version = "0.8", features = ["uuid-1"] }
 config = "0.15"
-validator = { version = "0.20", features = ["derive"] }
+validator = { version = "0.21", features = ["derive"] }
 
 # Api
 http = "1"
 axum = "0.8"
-utoipa = "5"
-utoipa-scalar = { version = "0.3", features = ["axum"] }
+utoipa = "6"
+utoipa-scalar = { version = "0.4", features = ["axum"] }
 
-# 流存储
-rdkafka = "0.39"
+# 存储
+rdkafka = "0.40"
+redis = "1"
+sqlx = { version = "0.9", features = [
+    "runtime-tokio",
+    "tls-rustls",
+    "postgres",
+] }
 
 # 诊断
 tracing = { version = "0.1", features = ["release_max_level_info", "valuable"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = "0.2"
 thiserror = "2"
-opentelemetry = "0.32"
-opentelemetry_sdk = { version = "0.32", features = ["rt-tokio"] }
-opentelemetry-otlp = { version = "0.32", features = ["grpc-tonic"] }
-opentelemetry-appender-tracing = "0.32"
-tracing-opentelemetry = "0.33"
+opentelemetry = "0.33"
+opentelemetry_sdk = { version = "0.33", features = ["rt-tokio"] }
+opentelemetry-otlp = { version = "0.33", features = ["grpc-tonic"] }
+opentelemetry-appender-tracing = "0.33"
+tracing-opentelemetry = "0.34"
 
 # 测试
-rstest = "0.26"
+rstest = "0.29"
 proptest = "1"
-proptest-state-machine = "0.8"
+proptest-state-machine = "0.9"

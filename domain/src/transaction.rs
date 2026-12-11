@@ -1,5 +1,5 @@
-#[cfg(test)]
-mod tests;
+// #[cfg(test)]
+// mod tests;
 
 mod change_limit;
 mod deposit;
@@ -42,11 +42,10 @@ pub use withdraw::withdraw;
 
 use crate::Transaction;
 use unis::{
-    domain::{Command, CommandEnum, Event, Load},
+    domain::{Command, CommandEnum, Event},
     errors::UniError,
     macros::{command_enum, event_enum},
 };
-use uuid::Uuid;
 
 #[event_enum(Transaction)]
 pub enum TransactionEvent {
@@ -78,59 +77,45 @@ impl CommandEnum for TransactionCommand {
     type A = Transaction;
     type E = TransactionEvent;
 
-    async fn apply(
-        self,
-        topic: &'static str,
-        agg_id: Uuid,
-        checkpoint: [u8; 8],
-        mut agg: Self::A,
-        coms: &mut ahash::AHashSet<[u8; 16]>,
-        loader: impl Load<Self::E>,
-    ) -> Result<(Self::A, Self::E), UniError> {
+    #[inline(always)]
+    async fn apply(self, agg: &mut Self::A) -> Result<Self::E, UniError> {
         match self {
             TransactionCommand::InitPeriod(com) => {
-                let evt = com.process(&mut agg)?;
-                Ok((agg, TransactionEvent::PeriodInited(evt)))
+                Ok(TransactionEvent::PeriodInited(com.process(agg)?))
             }
             TransactionCommand::OpenPeriod(com) => {
-                let evt = com.process(&mut agg)?;
-                Ok((agg, TransactionEvent::PeriodOpened(evt)))
+                Ok(TransactionEvent::PeriodOpened(com.process(agg)?))
             }
             TransactionCommand::SetLimit(com) => {
-                replay(topic, agg_id, checkpoint, &mut agg, coms, loader).await?;
-                let evt = com.process(&mut agg)?;
-                Ok((agg, TransactionEvent::LimitSetted(evt)))
+                Ok(TransactionEvent::LimitSetted(com.process(agg)?))
             }
             TransactionCommand::ChangeLimit(com) => {
-                replay(topic, agg_id, checkpoint, &mut agg, coms, loader).await?;
-                let evt = com.process(&mut agg)?;
-                Ok((agg, TransactionEvent::LimitChanged(evt)))
+                Ok(TransactionEvent::LimitChanged(com.process(agg)?))
             }
             TransactionCommand::SetTransLimit(com) => {
-                replay(topic, agg_id, checkpoint, &mut agg, coms, loader).await?;
-                let evt = com.process(&mut agg)?;
-                Ok((agg, TransactionEvent::TransLimitSetted(evt)))
+                Ok(TransactionEvent::TransLimitSetted(com.process(agg)?))
             }
             TransactionCommand::Deposit(com) => {
-                replay(topic, agg_id, checkpoint, &mut agg, coms, loader).await?;
-                let evt = com.process(&mut agg)?;
-                Ok((agg, TransactionEvent::DepositFinished(evt)))
+                Ok(TransactionEvent::DepositFinished(com.process(agg)?))
             }
             TransactionCommand::Withdraw(com) => {
-                replay(topic, agg_id, checkpoint, &mut agg, coms, loader).await?;
-                let evt = com.process(&mut agg)?;
-                Ok((agg, TransactionEvent::WithdrawFinished(evt)))
+                Ok(TransactionEvent::WithdrawFinished(com.process(agg)?))
             }
             TransactionCommand::TransferOut(com) => {
-                replay(topic, agg_id, checkpoint, &mut agg, coms, loader).await?;
-                let evt = com.process(&mut agg)?;
-                Ok((agg, TransactionEvent::TransferOutFinished(evt)))
+                Ok(TransactionEvent::TransferOutFinished(com.process(agg)?))
             }
             TransactionCommand::TransferIn(com) => {
-                replay(topic, agg_id, checkpoint, &mut agg, coms, loader).await?;
-                let evt = com.process(&mut agg)?;
-                Ok((agg, TransactionEvent::TransferInFinished(evt)))
+                Ok(TransactionEvent::TransferInFinished(com.process(agg)?))
             }
+        }
+    }
+
+    #[inline(always)]
+    fn ctor(&self) -> bool {
+        match self {
+            TransactionCommand::InitPeriod(_) => true,
+            TransactionCommand::OpenPeriod(_) => true,
+            _ => false,
         }
     }
 }

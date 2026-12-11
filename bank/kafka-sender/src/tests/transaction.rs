@@ -143,15 +143,15 @@ impl ReferenceStateMachine for RefTransaction {
 
 fn process(body: Bytes, mut state: Transaction) -> Transaction {
     match TransactionEvent::from_bytes(&body).unwrap() {
-        TransactionEvent::PeriodInited(evt) => evt.process(&mut state),
-        TransactionEvent::PeriodOpened(evt) => evt.process(&mut state),
-        TransactionEvent::LimitSetted(evt) => evt.process(&mut state),
-        TransactionEvent::LimitChanged(evt) => evt.process(&mut state),
-        TransactionEvent::TransLimitSetted(evt) => evt.process(&mut state),
-        TransactionEvent::DepositFinished(evt) => evt.process(&mut state),
-        TransactionEvent::WithdrawFinished(evt) => evt.process(&mut state),
-        TransactionEvent::TransferOutFinished(evt) => evt.process(&mut state),
-        TransactionEvent::TransferInFinished(evt) => evt.process(&mut state),
+        TransactionEvent::PeriodInited(evt) => evt.apply(&mut state),
+        TransactionEvent::PeriodOpened(evt) => evt.apply(&mut state),
+        TransactionEvent::LimitSetted(evt) => evt.apply(&mut state),
+        TransactionEvent::LimitChanged(evt) => evt.apply(&mut state),
+        TransactionEvent::TransLimitSetted(evt) => evt.apply(&mut state),
+        TransactionEvent::DepositFinished(evt) => evt.apply(&mut state),
+        TransactionEvent::WithdrawFinished(evt) => evt.apply(&mut state),
+        TransactionEvent::TransferOutFinished(evt) => evt.apply(&mut state),
+        TransactionEvent::TransferInFinished(evt) => evt.apply(&mut state),
     }
     state
 }

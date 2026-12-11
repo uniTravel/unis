@@ -30,6 +30,8 @@ pub enum UniResponse {
     SendError = 17,
     /// 命令结果反馈通道意外关闭
     ResponseError = 18,
+    /// 缓存错误
+    CacheError = 19,
 }
 
 impl UniResponse {
@@ -50,6 +52,7 @@ impl UniResponse {
             16 => UniResponse::ReadError,
             17 => UniResponse::SendError,
             18 => UniResponse::ResponseError,
+            19 => UniResponse::CacheError,
             _ => panic!("转换命令处理结果枚举失败"),
         }
     }
@@ -76,6 +79,7 @@ impl std::fmt::Display for UniResponse {
             UniResponse::ReadError => write!(f, "读取事件流错误"),
             UniResponse::SendError => write!(f, "写入命令流错误"),
             UniResponse::ResponseError => write!(f, "命令结果反馈通道意外关闭"),
+            UniResponse::CacheError => write!(f, "缓存错误"),
         }
     }
 }

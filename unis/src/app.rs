@@ -1,7 +1,6 @@
 //! # **unis** 应用上下文
 #![allow(unused_imports)]
 
-use crate::domain::CommandEnum;
 use ahash::{AHashSet, RandomState};
 use dashmap::DashMap;
 use rkyv::{
@@ -23,6 +22,8 @@ use tokio::{
 };
 use tracing::{error, info};
 use uuid::Uuid;
+
+use crate::domain::CommandEnum;
 
 /// 应用上下文
 pub async fn context() -> &'static Context {
@@ -54,10 +55,6 @@ pub struct Context {
     initiated: AtomicBool,
     tasks: Mutex<JoinSet<()>>,
     notify: Arc<Notify>,
-    #[cfg(feature = "subscriber")]
-    subscriber_types: Mutex<AHashSet<TypeId>>,
-    #[cfg(feature = "sender")]
-    sender_types: Mutex<AHashSet<TypeId>>,
 }
 
 impl Context {
@@ -66,10 +63,6 @@ impl Context {
             initiated: AtomicBool::new(false),
             tasks: Mutex::new(JoinSet::new()),
             notify: Arc::new(Notify::new()),
-            #[cfg(feature = "subscriber")]
-            subscriber_types: Mutex::new(AHashSet::new()),
-            #[cfg(feature = "sender")]
-            sender_types: Mutex::new(AHashSet::new()),
         }
     }
 
@@ -82,20 +75,12 @@ impl Context {
         <C::E as Archive>::Archived: rkyv::Deserialize<C::E, Strategy<Pool, Error>>,
         S: crate::subscriber::Subscriber<C::A, C, C::E>,
     {
-        let mut types = self.subscriber_types.lock().await;
         let type_name = std::any::type_name::<C>();
-        if types.insert(TypeId::of::<C>()) {
-            if let Err(e) = S::launch(self).await {
-                error!(type_name, e);
-                self.shutdown().await;
-                self.all_done().await;
-                panic!("异常退出订阅者初始设置")
-            }
-        } else {
-            error!(type_name, "重复启动命令订阅者");
+        if let Err(e) = S::launch(self).await {
+            error!(type_name, e);
             self.shutdown().await;
             self.all_done().await;
-            panic!("特定聚合类型的命令订阅者只能启动一次");
+            panic!("异常退出订阅者初始设置")
         }
     }
 
@@ -108,26 +93,15 @@ impl Context {
         <C::E as Archive>::Archived: rkyv::Deserialize<C::E, Strategy<Pool, Error>>,
         S: crate::sender::Sender<C::A, C, C::E>,
     {
-        let mut types = self.sender_types.lock().await;
         let type_name = std::any::type_name::<C>();
-        if types.insert(TypeId::of::<C>()) {
-            match S::new(self).await {
-                Ok(sender) => sender,
-                Err(e) => {
-                    error!(type_name, e);
-                    self.shutdown().await;
-                    self.all_done().await;
-                    panic!("异常退出发送者初始设置")
-                }
+        match S::new(self).await {
+            Ok(sender) => sender,
+            Err(e) => {
+                error!(type_name, e);
+                self.shutdown().await;
+                self.all_done().await;
+                panic!("异常退出发送者初始设置")
             }
-        } else {
-            use std::any::type_name;
-
-            let type_name = std::any::type_name::<C>();
-            error!(type_name, "重复初始设置命令发送者");
-            self.shutdown().await;
-            self.all_done().await;
-            panic!("特定聚合类型的命令发送者只能初始设置一次");
         }
     }
 

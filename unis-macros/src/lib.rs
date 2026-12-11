@@ -8,13 +8,13 @@ use syn::{Fields, Ident, ItemEnum, ItemStruct, parse_macro_input};
 
 /// 规范聚合结构体定义
 ///
-/// 1. 生成私有的 id、revision 字段。
-/// 2. 添加 #[derive(Debug, Clone, Default)]。
+/// 1. 生成私有的 id、revision、offset 字段。
+/// 2. 添加 #[derive(Debug, Clone, Default, ::rkyv::Archive, ::rkyv::Deserialize, ::rkyv::Serialize, ::serde::Deserialize, ::serde::Serialize)]。
 /// 3. 实现 Aggregate 特征。
 ///
 /// # Panics
 ///
-/// 自定义字段出现 id、revision 会与宏生成的字段冲突。
+/// 自定义字段出现 id、revision、offset 会与宏生成的字段冲突。
 ///
 /// 仅支持具名字段的结构体。
 ///
@@ -74,7 +74,7 @@ pub fn aggregate(_attr: TokenStream, item: TokenStream) -> TokenStream {
     };
 
     let expanded = quote! {
-        #[derive(Debug, Clone, Default)]
+        #[derive(Debug, Clone, Default, ::rkyv::Archive, ::rkyv::Deserialize, ::rkyv::Serialize, ::serde::Deserialize, ::serde::Serialize)]
         #input
 
         impl unis::domain::Aggregate for #struct_name {
@@ -103,6 +103,19 @@ pub fn aggregate(_attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     };
 
+    TokenStream::from(expanded)
+}
+
+/// 规范值对象结构体定义
+///
+/// 1. 添加 #[derive(Debug, ::rkyv::Archive, ::rkyv::Deserialize, ::rkyv::Serialize, ::serde::Deserialize, ::serde::Serialize)]。
+#[proc_macro_attribute]
+pub fn value(_attr: TokenStream, item: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(item as ItemStruct);
+    let expanded = quote! {
+        #[derive(Debug, ::rkyv::Archive, ::rkyv::Deserialize, ::rkyv::Serialize, ::serde::Deserialize, ::serde::Serialize)]
+        #input
+    };
     TokenStream::from(expanded)
 }
 
@@ -156,7 +169,7 @@ pub fn command_enum(_attr: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// 1. 添加 #[derive(Debug, ::rkyv::Archive, ::rkyv::Deserialize, ::rkyv::Serialize)]。
 /// 2. 添加 #[repr(u8)]。
-/// 3. 添加重播事件函数。
+/// 3. 添加事件枚举特征实现。
 ///
 /// # Panics
 ///
@@ -188,26 +201,13 @@ pub fn event_enum(attr: TokenStream, item: TokenStream) -> TokenStream {
 
         impl unis::domain::EventEnum for #enum_name {
             type A = #agg_name;
-        }
 
-        async fn replay(
-            topic: &'static str,
-            agg_id: ::uuid::Uuid,
-            checkpoint: [u8; 8],
-            agg: &mut #agg_name,
-            coms: &mut ::ahash::AHashSet<[u8; 16]>,
-            loader: impl ::unis::domain::Load<#enum_name>,
-        ) -> Result<(), ::unis::errors::UniError>
-        {
-            if agg.revision == u64::MAX {
-                for (com_id, evt) in loader.load(topic, agg_id, checkpoint).await? {
-                    coms.insert(com_id);
-                    match evt {
-                        #(#match_arms,)*
-                    }
+            #[inline(always)]
+            fn replay(&self, agg: &mut Self::A) {
+                match self {
+                    #(#match_arms,)*
                 }
             }
-            Ok(())
         }
     };
     TokenStream::from(expanded)

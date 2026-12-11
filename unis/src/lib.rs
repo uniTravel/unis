@@ -15,9 +15,16 @@ mod response;
 #[cfg(feature = "subscriber")]
 pub mod aggregator;
 pub mod app;
+#[cfg(feature = "cache")]
+pub mod cache;
 pub mod config;
 pub mod domain;
 pub mod errors;
+pub mod name;
+#[cfg(feature = "postgres")]
+pub mod postgres;
+#[cfg(feature = "redis")]
+pub mod redis;
 #[cfg(feature = "sender")]
 pub mod sender;
 #[cfg(feature = "subscriber")]
@@ -28,7 +35,6 @@ pub mod macros {
     pub use unis_macros::*;
 }
 
-pub use crate::response::UniResponse;
 #[doc(hidden)]
 #[cfg(any(test, feature = "test-utils"))]
 #[cfg(feature = "axum")]
@@ -41,35 +47,11 @@ pub use axum::{AxumCommand, into, key_middleware};
 pub use i18n::validate;
 #[cfg(feature = "sender")]
 pub use request::{JsonFormat, RkyvFormat, UniKey};
+pub use response::UniResponse;
 
-use crate::domain::CommandEnum;
-use opentelemetry::{Context, SpanId, TraceFlags, TraceId, trace::SpanContext};
-use rkyv::{
-    Archive, Deserialize,
-    de::Pool,
-    rancor::{Error, Strategy},
-};
+use opentelemetry::{SpanId, TraceFlags, TraceId, trace::SpanContext};
 use tracing::Span;
 use tracing_opentelemetry::OpenTelemetrySpanExt;
-use uuid::Uuid;
-
-/// 命令消息结构
-pub struct Com<C>
-where
-    C: CommandEnum,
-    <C as Archive>::Archived: Deserialize<C, Strategy<Pool, Error>>,
-{
-    /// 聚合 Id
-    pub agg_id: Uuid,
-    /// 聚合命令 Id
-    pub com_id: [u8; 16],
-    /// 追踪跨度 Id
-    pub span_id: [u8; 8],
-    /// 追踪上下文
-    pub cx: Context,
-    /// 命令数据
-    pub com: C,
-}
 
 /// 为 Span 链接上下文
 pub fn link_context(span: Span, com_id: [u8; 16], span_id: [u8; 8]) -> Span {

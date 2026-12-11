@@ -160,10 +160,10 @@ impl ReferenceStateMachine for RefAccount {
 
 fn process(body: Bytes, mut state: Account) -> Account {
     match AccountEvent::from_bytes(&body).unwrap() {
-        AccountEvent::Created(evt) => evt.process(&mut state),
-        AccountEvent::Verified(evt) => evt.process(&mut state),
-        AccountEvent::Approved(evt) => evt.process(&mut state),
-        AccountEvent::Limited(evt) => evt.process(&mut state),
+        AccountEvent::Created(evt) => evt.apply(&mut state),
+        AccountEvent::Verified(evt) => evt.apply(&mut state),
+        AccountEvent::Approved(evt) => evt.apply(&mut state),
+        AccountEvent::Limited(evt) => evt.apply(&mut state),
     }
     state
 }

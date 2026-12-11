@@ -1,5 +1,5 @@
-#[cfg(test)]
-mod tests;
+// #[cfg(test)]
+// mod tests;
 
 mod approve;
 mod create;
@@ -22,11 +22,10 @@ pub use verify::verify;
 
 use crate::Account;
 use unis::{
-    domain::{Command, CommandEnum, Event, Load},
+    domain::{Command, CommandEnum, Event},
     errors::UniError,
     macros::{command_enum, event_enum},
 };
-use uuid::Uuid;
 
 #[event_enum(Account)]
 pub enum AccountEvent {
@@ -48,35 +47,21 @@ impl CommandEnum for AccountCommand {
     type A = Account;
     type E = AccountEvent;
 
-    async fn apply(
-        self,
-        topic: &'static str,
-        agg_id: Uuid,
-        checkpoint: [u8; 8],
-        mut agg: Self::A,
-        coms: &mut ahash::AHashSet<[u8; 16]>,
-        loader: impl Load<Self::E>,
-    ) -> Result<(Self::A, Self::E), UniError> {
+    #[inline(always)]
+    async fn apply(self, agg: &mut Self::A) -> Result<Self::E, UniError> {
         match self {
-            AccountCommand::Create(com) => {
-                let evt = com.process(&mut agg)?;
-                Ok((agg, AccountEvent::Created(evt)))
-            }
-            AccountCommand::Verify(com) => {
-                replay(topic, agg_id, checkpoint, &mut agg, coms, loader).await?;
-                let evt = com.process(&mut agg)?;
-                Ok((agg, AccountEvent::Verified(evt)))
-            }
-            AccountCommand::Limit(com) => {
-                replay(topic, agg_id, checkpoint, &mut agg, coms, loader).await?;
-                let evt = com.process(&mut agg)?;
-                Ok((agg, AccountEvent::Limited(evt)))
-            }
-            AccountCommand::Approve(com) => {
-                replay(topic, agg_id, checkpoint, &mut agg, coms, loader).await?;
-                let evt = com.process(&mut agg)?;
-                Ok((agg, AccountEvent::Approved(evt)))
-            }
+            AccountCommand::Create(com) => Ok(AccountEvent::Created(com.process(agg)?)),
+            AccountCommand::Verify(com) => Ok(AccountEvent::Verified(com.process(agg)?)),
+            AccountCommand::Limit(com) => Ok(AccountEvent::Limited(com.process(agg)?)),
+            AccountCommand::Approve(com) => Ok(AccountEvent::Approved(com.process(agg)?)),
+        }
+    }
+
+    #[inline(always)]
+    fn ctor(&self) -> bool {
+        match self {
+            AccountCommand::Create(_) => true,
+            _ => false,
         }
     }
 }

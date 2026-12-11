@@ -5,9 +5,9 @@ use rdkafka::{
 };
 use std::sync::{Arc, LazyLock};
 use tracing::debug;
-use unis::{domain::Config, errors::UniError};
 
 use crate::config::SubscriberConfig;
+use unis::errors::UniError;
 
 static CONFIG: LazyLock<ClientConfig> = LazyLock::new(|| {
     ClientConfig::new()

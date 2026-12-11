@@ -1,6 +1,4 @@
-use crate::account::{
-    Account, AccountCommand, approve, create, limit, verify,
-};
+use crate::account::{Account, AccountCommand, approve, create, limit, verify};
 use proptest::prelude::*;
 use proptest_state_machine::{ReferenceStateMachine, StateMachineTest, prop_state_machine};
 use unis::domain::{Aggregate, Command};
@@ -16,29 +14,20 @@ pub struct RefAccount {
 }
 
 impl RefAccount {
-    fn can_create(&self) -> bool {
+    fn is_init(&self) -> bool {
         self.code.is_empty() && self.verified_by.is_empty() && self.approved_by.is_empty()
     }
 
-    fn can_verify(&self) -> bool {
+    fn is_created(&self) -> bool {
         !self.code.is_empty() && self.verified_by.is_empty() && self.approved_by.is_empty()
     }
 
-    fn can_approve(&self) -> bool {
+    fn is_verified(&self) -> bool {
         !self.code.is_empty() && !self.verified_by.is_empty() && self.approved_by.is_empty()
     }
 
-    fn can_limit(&self) -> bool {
+    fn is_approved(&self) -> bool {
         !self.code.is_empty() && !self.verified_by.is_empty() && !self.approved_by.is_empty()
-    }
-
-    fn can_transition(&self, transition: &AccountCommand) -> bool {
-        match transition {
-            AccountCommand::Create(_) => self.can_create(),
-            AccountCommand::Verify(_) => self.can_verify(),
-            AccountCommand::Approve(_) => self.can_approve(),
-            AccountCommand::Limit(_) => self.can_limit(),
-        }
     }
 }
 
@@ -67,31 +56,31 @@ impl ReferenceStateMachine for RefAccount {
                 verified: false,
                 approved_by,
                 approved: false,
-            } if state.can_create() => create().prop_map(AccountCommand::Create).boxed(),
+            } if state.is_init() => create().prop_map(AccountCommand::Create).boxed(),
             RefAccount {
-                code: _,
+                code,
                 limit: 0,
                 verified_by,
                 verified: false,
                 approved_by,
                 approved: false,
-            } if state.can_verify() => verify().prop_map(AccountCommand::Verify).boxed(),
+            } if state.is_created() => verify().prop_map(AccountCommand::Verify).boxed(),
             RefAccount {
-                code: _,
+                code,
                 limit: 0,
-                verified_by: _,
-                verified: _,
+                verified_by,
+                verified,
                 approved_by,
                 approved: false,
-            } if state.can_approve() => approve().prop_map(AccountCommand::Approve).boxed(),
+            } if state.is_verified() => approve().prop_map(AccountCommand::Approve).boxed(),
             RefAccount {
-                code: _,
+                code,
                 limit: _,
-                verified_by: _,
+                verified_by,
                 verified: true,
                 approved_by,
-                approved: _,
-            } if state.can_limit() => limit().prop_map(AccountCommand::Limit).boxed(),
+                approved,
+            } if state.is_approved() => limit().prop_map(AccountCommand::Limit).boxed(),
             _ => {
                 println!("{:#?}", state);
                 panic!("状态描述不完整");
@@ -125,10 +114,10 @@ impl ReferenceStateMachine for RefAccount {
     }
 
     fn preconditions(state: &Self::State, transition: &Self::Transition) -> bool {
-        (match transition {
+        match transition {
             AccountCommand::Limit(com) => com.limit != state.limit,
             _ => true,
-        }) && state.can_transition(transition)
+        }
     }
 }
 

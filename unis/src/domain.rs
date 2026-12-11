@@ -1,7 +1,5 @@
 //! # **unis** 领域特征
 
-use crate::errors::{CheckError, UniError};
-use ahash::AHashSet;
 use rkyv::{
     Archive, Deserialize, Serialize,
     api::high::{to_bytes_in_with_alloc, to_bytes_with_alloc},
@@ -17,11 +15,23 @@ use rkyv::{
 use std::future::Future;
 use uuid::Uuid;
 
+use crate::errors::{CheckError, UniError};
+
 /// 聚合特征
-pub trait Aggregate: Send + Clone + 'static {
+pub trait Aggregate:
+    Archive
+    + Sized
+    + Clone
+    + Sync
+    + Send
+    + for<'m> Serialize<Strategy<Serializer<AlignedVec, ArenaHandle<'m>, Share>, Error>>
+    + 'static
+where
+    <Self as Archive>::Archived: Deserialize<Self, Strategy<Pool, Error>>,
+{
     /// 构造函数
     fn new(id: Uuid) -> Self;
-    /// 递增 revision
+    /// 修订聚合版本
     fn next(&mut self);
     /// 获取 id
     fn id(&self) -> Uuid;
@@ -29,11 +39,36 @@ pub trait Aggregate: Send + Clone + 'static {
     fn revision(&self) -> u64;
     /// 获取聚合类型全称
     fn type_name() -> &'static str;
+
+    /// 序列化
+    #[inline(always)]
+    fn to_bytes(&self, arena: &mut Arena) -> Result<AlignedVec, UniError> {
+        Ok(to_bytes_with_alloc(self, arena.acquire())?)
+    }
+
+    /// 反序列化
+    #[inline(always)]
+    fn from_bytes(bytes: &[u8]) -> Result<Self, UniError> {
+        let required_align = std::mem::align_of::<Self::Archived>();
+        if bytes.as_ptr().align_offset(required_align) == 0 {
+            Ok(unsafe { rkyv::from_bytes_unchecked::<Self, Error>(bytes) }?)
+        } else {
+            let mut aligned = AlignedVec::<16>::with_capacity(bytes.len());
+            aligned.extend_from_slice(bytes);
+            Ok(unsafe { rkyv::from_bytes_unchecked::<Self, Error>(&aligned) }?)
+        }
+    }
 }
 
 /// 事件特征
 pub trait Event:
-    Archive + for<'m> Serialize<Strategy<Serializer<Vec<u8>, ArenaHandle<'m>, Share>, Error>> + 'static
+    Archive
+    + Sized
+    + for<'m> Serialize<Strategy<Serializer<Vec<u8>, ArenaHandle<'m>, Share>, Error>>
+    + 'static
+where
+    <<Self as Event>::A as Archive>::Archived:
+        Deserialize<<Self as Event>::A, Strategy<Pool, Error>>,
 {
     /// 聚合类型
     type A: Aggregate;
@@ -56,6 +91,9 @@ pub trait Command:
     + Clone
     + for<'m> Serialize<Strategy<Serializer<Vec<u8>, ArenaHandle<'m>, Share>, Error>>
     + 'static
+where
+    <<Self as Command>::A as Archive>::Archived:
+        Deserialize<<Self as Command>::A, Strategy<Pool, Error>>,
 {
     /// 聚合类型
     type A: Aggregate;
@@ -92,9 +130,14 @@ pub trait EventEnum:
     + 'static
 where
     <Self as Archive>::Archived: Deserialize<Self, Strategy<Pool, Error>>,
+    <<Self as EventEnum>::A as Archive>::Archived:
+        Deserialize<<Self as EventEnum>::A, Strategy<Pool, Error>>,
 {
     /// 聚合类型
     type A: Aggregate;
+
+    /// 重播事件到聚合
+    fn replay(&self, agg: &mut Self::A);
 
     /// 序列化
     #[inline(always)]
@@ -127,6 +170,8 @@ pub trait CommandEnum:
     + 'static
 where
     <Self as Archive>::Archived: Deserialize<Self, Strategy<Pool, Error>>,
+    <<Self as CommandEnum>::A as Archive>::Archived:
+        Deserialize<<Self as CommandEnum>::A, Strategy<Pool, Error>>,
     <<Self as CommandEnum>::E as Archive>::Archived:
         Deserialize<<Self as CommandEnum>::E, Strategy<Pool, Error>>,
 {
@@ -136,15 +181,9 @@ where
     type E: EventEnum<A = Self::A>;
 
     /// 执行命令枚举
-    fn apply(
-        self,
-        topic: &'static str,
-        agg_id: Uuid,
-        checkpoint: [u8; 8],
-        agg: Self::A,
-        coms: &mut AHashSet<[u8; 16]>,
-        loader: impl Load<Self::E>,
-    ) -> impl Future<Output = Result<(Self::A, Self::E), UniError>> + Send;
+    fn apply(self, agg: &mut Self::A) -> impl Future<Output = Result<Self::E, UniError>> + Send;
+    /// 判断是否创建聚合的命令
+    fn ctor(&self) -> bool;
 
     /// 序列化
     #[inline(always)]
@@ -164,25 +203,4 @@ where
             Ok(unsafe { rkyv::from_bytes_unchecked::<Self, Error>(&aligned) }?)
         }
     }
-}
-
-/// 加载事件流特征
-pub trait Load<E>: Send + Copy + 'static
-where
-    E: EventEnum,
-    <E as Archive>::Archived: Deserialize<E, Strategy<Pool, Error>>,
-{
-    /// 返回类型
-    type Fut: Future<Output = Result<Vec<([u8; 16], E)>, UniError>> + Send;
-
-    /// 从存储加载事件流
-    fn load(&self, topic: &'static str, agg_id: Uuid, checkpoint: [u8; 8]) -> Self::Fut;
-}
-
-/// 配置特征
-pub trait Config: Sized + 'static {
-    /// 获取配置
-    fn get() -> &'static Self;
-    /// 获取产品名称
-    fn name() -> &'static str;
 }

@@ -1,61 +1,93 @@
 //! # **unis** 订阅者
 
-use crate::{
-    app::Context,
-    domain::{Aggregate, CommandEnum, EventEnum},
-    errors::UniError,
-};
 use ahash::{AHashMap, AHashSet};
+use opentelemetry::Context;
 use rkyv::{
     Archive, Deserialize,
     de::Pool,
     rancor::{Error, Strategy},
+    util::AlignedVec,
 };
+use std::{
+    any::TypeId,
+    sync::{LazyLock, Mutex},
+};
+use tokio::sync::OwnedSemaphorePermit;
 use uuid::Uuid;
 
-/// 恢复命令操作记录特征
-pub trait Restore: Send + 'static {
-    /// 返回类型
-    type Fut: Future<Output = Result<AHashMap<Uuid, ([u8; 8], AHashSet<[u8; 16]>)>, UniError>>
-        + Send;
-
-    /// 从存储恢复命令操作记录
-    fn restore(&self, topic: &'static str, latest: i64) -> Self::Fut;
-}
+use crate::{
+    app,
+    domain::{Aggregate, CommandEnum, EventEnum},
+    errors::UniError,
+    name::Name,
+};
 
 /// 流写入特征
 pub trait Stream: Send + Sync + 'static {
+    /// 从存储恢复聚合操作记录
+    fn restore(
+        &self,
+        name: &'static str,
+        latest: i64,
+    ) -> impl Future<
+        Output = Result<AHashMap<Uuid, (Vec<(u64, Vec<u8>)>, AHashSet<[u8; 16]>)>, UniError>,
+    > + Send;
+    /// 通知预热完成
+    fn warmed(&self, name: &'static str) -> impl Future<Output = ()> + Send;
     /// 事件写入流
     fn write(
         &self,
-        topic: &'static str,
+        name: &'static str,
         agg_id: Uuid,
-        com_id: &[u8; 16],
-        span_id: &[u8; 8],
+        com_id: [u8; 16],
+        span_id: [u8; 8],
         revision: u64,
-        evt_data: &[u8],
-    ) -> impl Future<Output = Result<(), UniError>> + Send;
+        bytes: AlignedVec,
+        permit: OwnedSemaphorePermit,
+    ) -> impl Future<Output = bool> + Send;
     /// 错误反馈写入流
     fn respond(
         &self,
-        topic: &'static str,
+        name: &'static str,
         agg_id: Uuid,
-        com_id: &[u8; 16],
-        span_id: &[u8; 8],
-        res: &[u8; 1],
-        evt_data: &[u8],
-    ) -> impl Future<Output = Result<(), UniError>> + Send;
+        com_id: [u8; 16],
+        span_id: [u8; 8],
+        e: UniError,
+        permit: OwnedSemaphorePermit,
+    ) -> impl Future<Output = ()> + Send;
 }
 
 /// 订阅者特征
 pub trait Subscriber<A, C, E>: 'static
 where
-    A: Aggregate,
+    A: Aggregate + Name,
+    <A as Archive>::Archived: Deserialize<A, Strategy<Pool, Error>>,
     C: CommandEnum<A = A, E = E>,
     <C as Archive>::Archived: Deserialize<C, Strategy<Pool, Error>>,
     E: EventEnum<A = A>,
     <E as Archive>::Archived: Deserialize<E, Strategy<Pool, Error>>,
 {
     #[doc(hidden)]
-    fn launch(ctx: &'static Context) -> impl Future<Output = Result<(), String>>;
+    fn launch(ctx: &'static app::Context) -> impl Future<Output = Result<(), String>>;
+}
+
+/// 订阅者类型集合
+pub static TYPES: LazyLock<Mutex<AHashSet<TypeId>>> = LazyLock::new(|| Mutex::new(AHashSet::new()));
+
+/// 命令消息结构
+pub struct Com<C>
+where
+    C: CommandEnum,
+    <C as Archive>::Archived: Deserialize<C, Strategy<Pool, Error>>,
+{
+    /// 聚合 Id
+    pub agg_id: Uuid,
+    /// 聚合命令 Id
+    pub com_id: [u8; 16],
+    /// 追踪跨度 Id
+    pub span_id: [u8; 8],
+    /// 追踪上下文
+    pub cx: Context,
+    /// 命令数据
+    pub com: C,
 }

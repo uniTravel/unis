@@ -9,14 +9,10 @@ hotspot = true
 [cc.Account]
 "auto.offset.reset" = "earliest"
 "auto.commit.interval.ms" = "1000"
-"group.protocol" = "consumer"
 
 [cc.Transaction]
 "auto.offset.reset" = "earliest"
 "auto.commit.interval.ms" = "1000"
-"group.protocol" = "consumer"
 
 [tp]
 "linger.ms" = "5"
-
-[admin]

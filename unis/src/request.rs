@@ -8,6 +8,8 @@ use uuid::Uuid;
 pub struct UniKey {
     /// 聚合 Id
     pub agg_id: Uuid,
+    /// 聚合 Id 是否传入
+    pub has_id: bool,
     /// 聚合命令 Id
     pub com_id: [u8; 16],
     /// 追踪跨度 Id
@@ -61,17 +63,26 @@ pub(crate) fn extract_key(headers: &HeaderMap) -> Option<UniKey> {
         .and_then(|v| v.to_str().ok())
         .and_then(|tp| parse_traceparent(tp))
         .and_then(|(com_id, span_id, trace_flags)| {
-            let agg_id = headers
+            match headers
                 .get("x-agg-id")
                 .and_then(|v| v.to_str().ok())
                 .and_then(|s| Uuid::parse_str(s).ok())
-                .unwrap_or(Uuid::new_v4());
-            Some(UniKey {
-                agg_id,
-                com_id,
-                span_id,
-                trace_flags,
-            })
+            {
+                Some(agg_id) => Some(UniKey {
+                    agg_id,
+                    has_id: true,
+                    com_id,
+                    span_id,
+                    trace_flags,
+                }),
+                None => Some(UniKey {
+                    agg_id: Uuid::new_v4(),
+                    has_id: false,
+                    com_id,
+                    span_id,
+                    trace_flags,
+                }),
+            }
         })
 }
 

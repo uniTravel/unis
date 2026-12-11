@@ -1,9 +1,6 @@
 //! # **unis** 发送者
 
-use crate::{
-    UniKey, UniResponse, app,
-    domain::{Aggregate, CommandEnum, EventEnum},
-};
+use ahash::AHashSet;
 use opentelemetry::{
     Context, SpanId, TraceFlags, TraceId,
     trace::{SpanContext, Status, TraceContextExt},
@@ -13,15 +10,25 @@ use rkyv::{
     de::Pool,
     rancor::{Error, Strategy},
 };
+use std::{
+    any::TypeId,
+    sync::{LazyLock, Mutex},
+};
 use tokio::sync::{mpsc::error::SendError, oneshot};
-use tracing::{error, info, info_span};
+use tracing::{error, info, info_span, warn};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 use uuid::Uuid;
+
+use crate::{
+    UniKey, UniResponse, app,
+    domain::{Aggregate, CommandEnum, EventEnum},
+};
 
 /// 发送者特征
 pub trait Sender<A, C, E>: Sized + 'static
 where
     A: Aggregate,
+    <A as Archive>::Archived: Deserialize<A, Strategy<Pool, Error>>,
     C: CommandEnum<A = A, E = E>,
     <C as Archive>::Archived: Deserialize<C, Strategy<Pool, Error>>,
     E: EventEnum<A = A>,
@@ -29,8 +36,6 @@ where
 {
     #[doc(hidden)]
     fn new(ctx: &'static app::Context) -> impl Future<Output = Result<Self, String>>;
-    /// 获取聚合类型主题
-    fn topic(&self) -> &'static str;
     /// 请求处理回复
     fn send(&self, todo: Todo<A, C, E>) -> Result<(), SendError<Todo<A, C, E>>>;
 
@@ -39,6 +44,7 @@ where
         &self,
         UniKey {
             agg_id,
+            has_id,
             com_id,
             span_id,
             trace_flags,
@@ -46,6 +52,11 @@ where
         com: C,
     ) -> impl Future<Output = Result<Vec<u8>, UniResponse>> {
         async move {
+            if com.ctor() && has_id {
+                warn!(%agg_id, "创建新聚合的命令不得传入 agg_id");
+                return Err(UniResponse::KeyError);
+            }
+
             let (res_tx, res_rx) = oneshot::channel::<Result<Vec<u8>, UniResponse>>();
             let span_context = SpanContext::new(
                 TraceId::from_bytes(com_id),
@@ -105,10 +116,14 @@ where
     }
 }
 
+/// 发送者类型集合
+pub static TYPES: LazyLock<Mutex<AHashSet<TypeId>>> = LazyLock::new(|| Mutex::new(AHashSet::new()));
+
 /// 命令积压项
 pub enum Todo<A, C, E>
 where
     A: Aggregate,
+    <A as Archive>::Archived: Deserialize<A, Strategy<Pool, Error>>,
     C: CommandEnum<A = A, E = E>,
     <C as Archive>::Archived: Deserialize<C, Strategy<Pool, Error>>,
     E: EventEnum<A = A>,

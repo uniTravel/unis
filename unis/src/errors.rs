@@ -1,7 +1,8 @@
 //! # **unis** 错误定义
 
-use crate::UniResponse;
 use thiserror::Error;
+
+use crate::UniResponse;
 
 /// 命令数据验证错误
 #[derive(Debug, Error)]
@@ -32,6 +33,9 @@ pub enum UniError {
     /// 写入命令流错误
     #[error("写入命令流错误错误：{0}")]
     SendError(String),
+    /// 缓存错误
+    #[error("缓存错误：{0}")]
+    CacheError(String),
 }
 
 impl UniError {
@@ -45,6 +49,7 @@ impl UniError {
             UniError::ReadError(_) => UniResponse::ReadError,
             UniError::SendError(_) => UniResponse::SendError,
             UniError::Duplicate => UniResponse::Duplicate,
+            UniError::CacheError(_) => UniResponse::CacheError,
         }
     }
 }

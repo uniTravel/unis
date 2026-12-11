@@ -1,17 +1,13 @@
 use std::{collections::HashMap, sync::LazyLock};
 use tokio::time::Duration;
-use unis::{
-    config::{self, NamedConfig, SendConfig, SubscribeConfig, load_hostname, load_name},
-    domain,
-};
+use unis::config::{self, NamedConfig, SendConfig, SubscribeConfig};
 
 fn load_bootstrap(cfg: &::config::Config) -> String {
-    match cfg.get("bootstrap") {
-        Ok(c) => c,
-        Err(e) => {
-            panic!("加载'bootstrap'配置失败：{e}");
-        }
-    }
+    cfg.get("bootstrap").expect("加载'bootstrap'配置失败")
+}
+
+fn load_group(cfg: &::config::Config) -> String {
+    cfg.get("group").expect("加载'group'配置失败")
 }
 
 fn load_timeout(cfg: &::config::Config) -> Duration {
@@ -21,27 +17,19 @@ fn load_timeout(cfg: &::config::Config) -> Duration {
     }
 }
 
+#[cfg(feature = "subscriber")]
 fn load_subscriber() -> SubscriberConfig {
     let cfg = config::build_config();
-    let name = load_name(&cfg);
+    let name = config::load_name(&cfg);
     let bootstrap = load_bootstrap(&cfg);
     let replicas = cfg.get("replicas").unwrap_or(3);
     let aggs = cfg.get("aggs").unwrap_or(16);
     let timeout = load_timeout(&cfg);
     let subscriber = config::load_named_config(&cfg, "subscriber");
     let cc = config::load_named_setting(&cfg, "cc");
-    let tp = match cfg.get::<HashMap<String, String>>("tp") {
-        Ok(c) => c,
-        Err(e) => {
-            panic!("加载聚合类型生产者配置失败：{e}");
-        }
-    };
-    let admin = match cfg.get::<HashMap<String, String>>("admin") {
-        Ok(c) => c,
-        Err(e) => {
-            panic!("加载主题管理客户端配置失败：{e}");
-        }
-    };
+    let tp = cfg
+        .get::<HashMap<String, String>>("tp")
+        .expect("加载聚合类型生产者配置失败");
     SubscriberConfig {
         name,
         bootstrap,
@@ -51,60 +39,21 @@ fn load_subscriber() -> SubscriberConfig {
         subscriber,
         cc,
         tp,
-        admin,
     }
 }
 
-fn load_projector() -> ProjectorConfig {
-    let cfg = config::build_config();
-    let name = load_name(&cfg);
-    let hostname = load_hostname(&cfg);
-    let bootstrap = load_bootstrap(&cfg);
-    let capacity = cfg.get("capacity").unwrap_or(100);
-    let partitions = cfg.get("partitions").unwrap_or(10);
-    let interval = cfg.get("interval").unwrap_or(50);
-    let tries = cfg.get("tries").unwrap_or(15);
-    let secs = cfg.get("secs").unwrap_or(45);
-    let pc = match cfg.get::<HashMap<String, String>>("pc") {
-        Ok(c) => c,
-        Err(e) => {
-            panic!("加载投影消费者配置失败：{e}");
-        }
-    };
-    let pp = match cfg.get::<HashMap<String, String>>("pp") {
-        Ok(c) => c,
-        Err(e) => {
-            panic!("加载投影生产者配置失败：{e}");
-        }
-    };
-    ProjectorConfig {
-        name,
-        hostname,
-        bootstrap,
-        capacity,
-        partitions,
-        interval,
-        tries,
-        secs,
-        pc,
-        pp,
-    }
-}
-
+#[cfg(feature = "sender")]
 fn load_sender() -> SenderConfig {
     let cfg = config::build_config();
-    let name = load_name(&cfg);
-    let hostname = load_hostname(&cfg);
+    let name = config::load_name(&cfg);
+    let hostname = config::load_hostname(&cfg);
     let bootstrap = load_bootstrap(&cfg);
     let timeout = load_timeout(&cfg);
     let sender = config::load_named_config(&cfg, "sender");
     let tc = config::load_named_setting(&cfg, "tc");
-    let cp = match cfg.get::<HashMap<String, String>>("cp") {
-        Ok(c) => c,
-        Err(e) => {
-            panic!("加载聚合命令生产者配置失败：{e}");
-        }
-    };
+    let cp = cfg
+        .get::<HashMap<String, String>>("cp")
+        .expect("加载聚合命令生产者配置失败");
     SenderConfig {
         name,
         hostname,
@@ -116,6 +65,20 @@ fn load_sender() -> SenderConfig {
     }
 }
 
+#[cfg(feature = "cache")]
+fn load_cache() -> CacheConfig {
+    let cfg = config::build_config();
+    let name = config::load_name(&cfg);
+    let bootstrap = load_bootstrap(&cfg);
+    let group = load_group(&cfg);
+    CacheConfig {
+        name,
+        bootstrap,
+        group,
+    }
+}
+
+#[cfg(feature = "subscriber")]
 #[derive(Debug, Clone)]
 pub struct SubscriberConfig {
     pub name: String,
@@ -126,51 +89,20 @@ pub struct SubscriberConfig {
     pub subscriber: NamedConfig<SubscribeConfig>,
     pub cc: HashMap<String, HashMap<String, String>>,
     pub tp: HashMap<String, String>,
-    pub admin: HashMap<String, String>,
 }
 
+#[cfg(feature = "subscriber")]
 static SUBSCRIBER: LazyLock<SubscriberConfig> = LazyLock::new(|| load_subscriber());
 
-impl domain::Config for SubscriberConfig {
+#[cfg(feature = "subscriber")]
+impl SubscriberConfig {
     #[inline(always)]
-    fn get() -> &'static Self {
+    pub fn get() -> &'static Self {
         &SUBSCRIBER
     }
-
-    #[inline(always)]
-    fn name() -> &'static str {
-        &SUBSCRIBER.name
-    }
 }
 
-#[derive(Debug, Clone)]
-pub struct ProjectorConfig {
-    pub name: String,
-    pub hostname: String,
-    pub bootstrap: String,
-    pub capacity: usize,
-    pub partitions: usize,
-    pub interval: u64,
-    pub tries: usize,
-    pub secs: u64,
-    pub pc: HashMap<String, String>,
-    pub pp: HashMap<String, String>,
-}
-
-static PROJECTOR: LazyLock<ProjectorConfig> = LazyLock::new(|| load_projector());
-
-impl domain::Config for ProjectorConfig {
-    #[inline(always)]
-    fn get() -> &'static Self {
-        &PROJECTOR
-    }
-
-    #[inline(always)]
-    fn name() -> &'static str {
-        &PROJECTOR.name
-    }
-}
-
+#[cfg(feature = "sender")]
 #[derive(Debug, Clone)]
 pub struct SenderConfig {
     pub name: String,
@@ -182,16 +114,31 @@ pub struct SenderConfig {
     pub cp: HashMap<String, String>,
 }
 
+#[cfg(feature = "sender")]
 static SENDER: LazyLock<SenderConfig> = LazyLock::new(|| load_sender());
 
-impl domain::Config for SenderConfig {
+#[cfg(feature = "sender")]
+impl SenderConfig {
     #[inline(always)]
-    fn get() -> &'static Self {
+    pub fn get() -> &'static Self {
         &SENDER
     }
+}
 
+#[cfg(feature = "cache")]
+#[derive(Debug, Clone)]
+pub struct CacheConfig {
+    pub name: String,
+    pub bootstrap: String,
+    pub group: String,
+}
+
+#[cfg(feature = "cache")]
+static CACHE: LazyLock<CacheConfig> = LazyLock::new(|| load_cache());
+
+impl CacheConfig {
     #[inline(always)]
-    fn name() -> &'static str {
-        &SENDER.name
+    pub fn get() -> &'static Self {
+        &CACHE
     }
 }
