@@ -1,5 +1,9 @@
 //! # **unis** 订阅者
 
+mod aggregator;
+
+pub use aggregator::Aggregator;
+
 use ahash::{AHashMap, AHashSet};
 use opentelemetry::Context;
 use rkyv::{
@@ -17,9 +21,8 @@ use uuid::Uuid;
 
 use crate::{
     app,
+    diagnose::UniError,
     domain::{Aggregate, CommandEnum, EventEnum},
-    errors::UniError,
-    name::Name,
 };
 
 /// 流写入特征
@@ -60,7 +63,7 @@ pub trait Stream: Send + Sync + 'static {
 /// 订阅者特征
 pub trait Subscriber<A, C, E>: 'static
 where
-    A: Aggregate + Name,
+    A: Aggregate + app::Name,
     <A as Archive>::Archived: Deserialize<A, Strategy<Pool, Error>>,
     C: CommandEnum<A = A, E = E>,
     <C as Archive>::Archived: Deserialize<C, Strategy<Pool, Error>>,

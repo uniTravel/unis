@@ -1,8 +1,8 @@
 use crate::validate;
 use chrono::Local;
 use unis::{
+    diagnose::CheckError,
     domain::{Command, Event},
-    errors::CheckError,
     macros::{command, event},
 };
 

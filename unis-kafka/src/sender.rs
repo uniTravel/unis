@@ -28,13 +28,13 @@ use tracing::{Instrument, debug, error, info, info_span, warn};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 use uuid::Uuid;
 
-use crate::config::SenderConfig;
+use crate::config::sender::SenderConfig;
 use unis::{
     UniResponse,
+    app::Name,
     config::SendConfig,
+    diagnose::{Cause, READ, UniError},
     domain::{Aggregate, CommandEnum, EventEnum},
-    errors::UniError,
-    name::Name,
     sender::{self, Sender, Todo},
 };
 
@@ -62,6 +62,7 @@ where
     C::E: EventEnum<A = C::A>,
     <C::E as Archive>::Archived: Deserialize<C::E, Strategy<Pool, Error>>,
 {
+    name: &'static str,
     tx: mpsc::UnboundedSender<Todo<C::A, C, C::E>>,
     _marker: PhantomData<C>,
 }
@@ -78,6 +79,11 @@ where
     #[inline(always)]
     fn send(&self, todo: Todo<A, C, E>) -> Result<(), mpsc::error::SendError<Todo<A, C, E>>> {
         self.tx.send(todo)
+    }
+
+    #[inline(always)]
+    fn name(&self) -> &'static str {
+        self.name
     }
 
     async fn new(ctx: &'static unis::app::Context) -> Result<Self, String> {
@@ -121,13 +127,14 @@ where
         info!(name, "成功订阅聚合类型事件流");
 
         let (tx, rx) = mpsc::unbounded_channel::<Todo<A, C, E>>();
-        ctx.spawn_notify(move |ready, notify| Self::respond(producer, cfg, rx, ready, notify))
+        ctx.spawn_notify(move |notify| Self::respond(name, producer, cfg, rx, notify))
             .await;
         let tx_clone = tx.clone();
-        ctx.spawn_notify(move |ready, notify| Self::consume(tc, tx_clone, ready, notify))
+        ctx.spawn_notify(move |notify| Self::consume(name, tc, tx_clone, notify))
             .await;
 
         Ok(Self {
+            name,
             tx,
             _marker: PhantomData,
         })
@@ -144,13 +151,12 @@ where
     <E as Archive>::Archived: Deserialize<E, Strategy<Pool, Error>>,
 {
     async fn respond(
+        name: &'static str,
         producer: Arc<FutureProducer>,
         cfg: &SendConfig,
         mut rx: mpsc::UnboundedReceiver<Todo<A, C, E>>,
-        ready: Arc<Notify>,
         notify: Arc<Notify>,
     ) {
-        let name = A::name();
         let name_com = A::name_com();
         let mut arena = Arena::new();
         let rs: Arc<
@@ -170,7 +176,6 @@ where
 
         let notified = notify.notified();
         tokio::pin!(notified);
-        ready.notify_one();
         loop {
             tokio::select! {
                 biased;
@@ -185,8 +190,9 @@ where
                     Some(Todo::Reply { agg_id, com_id, cx, com, res_tx }) => {
                         let sp = info_span!("commit");
                         let _ = sp.set_parent(cx.clone());
+                        let trace_id = Uuid::from_bytes(com_id);
                         sp.in_scope(|| {
-                            info!(name, %agg_id, "开始提交命令");
+                            info!(name, %agg_id, %trace_id, "开始提交命令");
                             match rs.remove(&com_id) {
                                 Some((_, (Some(rep), None, _))) => {
                                     warn!(name, %agg_id, "已有相同的积压命令");
@@ -248,7 +254,7 @@ where
                                                         info!(name, %agg_id, "命令已写入 Kafka");
                                                     }
                                                     Err(e) => {
-                                                        error!(name, %agg_id, error = ?e, "命令写入 Kafka 失败");
+                                                        error!(name, %agg_id, cause = e.code(), "{e}");
                                                         if let Err(_) = res_tx.send(Err(e.response())) {
                                                             error!(name, %agg_id, "命令结果反馈通道已关闭");
                                                         }
@@ -258,7 +264,7 @@ where
                                         });
                                     }
                                     Err(e) => {
-                                        error!(name, %agg_id, error = ?e, "命令序列化失败");
+                                        error!(name, %agg_id, cause = e.code(), "{e}");
                                         if let Err(_) = res_tx.send(Err(e.response())) {
                                             error!(name, %agg_id, "命令结果反馈通道已关闭");
                                         }
@@ -290,15 +296,13 @@ where
     }
 
     async fn consume(
+        name: &'static str,
         tc: Arc<StreamConsumer>,
         tx: mpsc::UnboundedSender<Todo<A, C, E>>,
-        ready: Arc<Notify>,
         notify: Arc<Notify>,
     ) {
-        let name = A::name();
         let notified = notify.notified();
         tokio::pin!(notified);
-        ready.notify_one();
         loop {
             tokio::select! {
                 biased;
@@ -309,13 +313,13 @@ where
                 data = tc.recv() => match data {
                     Ok(msg) => match process_message(&msg) {
                         Ok((agg_id, com_id, res)) => {
-                            if let Err(e) = tx.send(Todo::Response { agg_id, com_id, res }) {
-                                error!(name, %agg_id, error = ?e, "发送聚合命令反馈错误");
+                            if let Err(_) = tx.send(Todo::Response { agg_id, com_id, res }) {
+                                error!(name, %agg_id, "发送聚合命令反馈错误");
                             }
                         }
-                        Err(e) => error!(name, error = ?e, "处理消息失败"),
+                        Err(e) => error!(name, cause = e.code(), "{e}"),
                     }
-                    Err(e) => error!(name, error = ?e, "消息错误"),
+                    Err(e) => error!(name, cause = READ, "拉取消息错误：{e}"),
                 }
             }
         }

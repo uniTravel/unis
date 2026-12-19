@@ -38,7 +38,7 @@ where
     Ok(())
 }
 
-pub(crate) fn validation(result: &mut String, e: &ValidationErrors, lang: &str) -> fmt::Result {
+pub fn validation(result: &mut String, e: &ValidationErrors, lang: &str) -> fmt::Result {
     let errors = e.errors();
     for (idx, (path, errs)) in errors.iter().enumerate() {
         display_errors(result, errs, path, lang)?;

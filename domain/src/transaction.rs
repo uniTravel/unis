@@ -42,8 +42,8 @@ pub use withdraw::withdraw;
 
 use crate::Transaction;
 use unis::{
+    diagnose::UniError,
     domain::{Command, CommandEnum, Event},
-    errors::UniError,
     macros::{command_enum, event_enum},
 };
 

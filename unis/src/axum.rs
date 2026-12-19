@@ -1,3 +1,7 @@
+//! # **unis** 发送者的 axum 支持
+//!
+//!
+
 use axum::{
     body::Bytes,
     extract::{FromRequest, Json, Request},
@@ -21,11 +25,14 @@ use validator::Validate;
 use crate::{
     UniResponse,
     domain::Command,
-    i18n,
-    request::{self, JsonFormat, RkyvFormat},
+    sender::{
+        i18n,
+        request::{self, JsonFormat, RkyvFormat},
+    },
 };
 
 /// 处理键值的中间件
+#[doc(hidden)]
 pub async fn key_middleware(headers: HeaderMap, mut req: Request, next: Next) -> Response {
     let lang = extract_language(&headers);
     match request::extract_key(req.headers()) {
@@ -174,10 +181,10 @@ macro_rules! route_builder {
             $(
                 router = router.route(
                     concat!("/", stringify!($agg), "/", stringify!($com)),
-                    ::axum::routing::post($com::<::unis::RkyvFormat>),
+                    ::axum::routing::post($com::<::unis::sender::RkyvFormat>),
                 );
             )*
-            router.layer(::axum::middleware::from_fn(::unis::key_middleware))
+            router.layer(::axum::middleware::from_fn(::unis::axum::key_middleware))
         }
 
         pub fn json_routes() -> ::axum::Router<std::sync::Arc<$sender>> {
@@ -185,10 +192,10 @@ macro_rules! route_builder {
             $(
                 router = router.route(
                     concat!("/", stringify!($agg), "/", stringify!($com)),
-                    ::axum::routing::post($com::<::unis::JsonFormat>),
+                    ::axum::routing::post($com::<::unis::sender::JsonFormat>),
                 );
             )*
-            router.layer(::axum::middleware::from_fn(::unis::key_middleware))
+            router.layer(::axum::middleware::from_fn(::unis::axum::key_middleware))
         }
     };
 }

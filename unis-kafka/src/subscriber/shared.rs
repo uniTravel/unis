@@ -9,11 +9,14 @@ use rdkafka::{
 use rkyv::util::AlignedVec;
 use std::sync::{Arc, LazyLock};
 use tokio::sync::{OwnedSemaphorePermit, mpsc};
-use tracing::{debug, error, info};
+use tracing::{Instrument, Span, debug, error, info};
 use uuid::Uuid;
 
-use crate::config::SubscriberConfig;
-use unis::{errors::UniError, subscriber};
+use crate::config::subscriber::SubscriberConfig;
+use unis::{
+    diagnose::{UniError, WRITE},
+    subscriber,
+};
 
 static SHARED_TP: LazyLock<Arc<FutureProducer>> = LazyLock::new(|| {
     let mut config = ClientConfig::new();
@@ -47,8 +50,8 @@ impl subscriber::Stream for Stream {
     }
 
     async fn warmed(&self, name: &'static str) {
-        if let Err(e) = self.warmup_tx.send(self.partition) {
-            error!(name, error = ?e, "发送预热完成信号失败");
+        if let Err(_) = self.warmup_tx.send(self.partition) {
+            error!(name, "发送预热完成信号失败");
         }
     }
 
@@ -104,14 +107,14 @@ impl subscriber::Stream for Stream {
                 ),
                 _,
             )) => {
-                error!(name, %agg_id, error = ?e, "事件写入失败");
+                error!(name, %agg_id, cause = WRITE, "事件写入失败：{e}");
                 let e = UniError::WriteError(e.to_string());
                 self.respond(name, agg_id, com_id, span_id, e, permit).await;
                 false
             }
             Err((e, _)) => {
                 drop(permit);
-                error!(name, %agg_id, error = ?e, "事件写入失败");
+                error!(name, %agg_id, cause = WRITE, "事件写入失败：{e}");
                 false
             }
         }
@@ -128,11 +131,15 @@ impl subscriber::Stream for Stream {
     ) {
         let partition = self.partition;
         let producer = Arc::clone(&SHARED_TP);
-        tokio::spawn(async move {
-            super::stream::respond(
-                producer, name, partition, agg_id, com_id, span_id, e, permit,
-            )
-            .await;
-        });
+        let sp = Span::current();
+        tokio::spawn(
+            async move {
+                super::stream::respond(
+                    producer, name, partition, agg_id, com_id, span_id, e, permit,
+                )
+                .await;
+            }
+            .instrument(sp),
+        );
     }
 }

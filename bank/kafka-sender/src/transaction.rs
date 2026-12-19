@@ -1,7 +1,7 @@
 use axum::{Extension, Router, extract::State, http::StatusCode};
 use domain::transaction::*;
 use std::sync::Arc;
-use unis::{AxumCommand, UniKey, sender::Sender};
+use unis::{axum::AxumCommand, sender::Sender, sender::UniKey};
 use unis_kafka::sender::KafkaSender;
 use utoipa::OpenApi;
 
@@ -13,7 +13,7 @@ pub async fn init<F>(
     AxumCommand(com, lang, _): AxumCommand<InitPeriod, F>,
 ) -> Result<Vec<u8>, (StatusCode, String)> {
     let res = svc.apply(key, TransactionCommand::InitPeriod(com)).await;
-    unis::into(res, &lang)
+    unis::axum::into(res, &lang)
 }
 
 /// 打开交易期
@@ -24,7 +24,7 @@ pub async fn open<F>(
     AxumCommand(com, lang, _): AxumCommand<OpenPeriod, F>,
 ) -> Result<Vec<u8>, (StatusCode, String)> {
     let res = svc.apply(key, TransactionCommand::OpenPeriod(com)).await;
-    unis::into(res, &lang)
+    unis::axum::into(res, &lang)
 }
 
 /// 结转交易限额
@@ -35,7 +35,7 @@ pub async fn set_limit<F>(
     AxumCommand(com, lang, _): AxumCommand<SetLimit, F>,
 ) -> Result<Vec<u8>, (StatusCode, String)> {
     let res = svc.apply(key, TransactionCommand::SetLimit(com)).await;
-    unis::into(res, &lang)
+    unis::axum::into(res, &lang)
 }
 
 /// 修改限额
@@ -46,7 +46,7 @@ pub async fn change_limit<F>(
     AxumCommand(com, lang, _): AxumCommand<ChangeLimit, F>,
 ) -> Result<Vec<u8>, (StatusCode, String)> {
     let res = svc.apply(key, TransactionCommand::ChangeLimit(com)).await;
-    unis::into(res, &lang)
+    unis::axum::into(res, &lang)
 }
 
 /// 修改交易限额
@@ -57,7 +57,7 @@ pub async fn set_trans_limit<F>(
     AxumCommand(com, lang, _): AxumCommand<SetTransLimit, F>,
 ) -> Result<Vec<u8>, (StatusCode, String)> {
     let res = svc.apply(key, TransactionCommand::SetTransLimit(com)).await;
-    unis::into(res, &lang)
+    unis::axum::into(res, &lang)
 }
 
 /// 存款
@@ -68,7 +68,7 @@ pub async fn deposit<F>(
     AxumCommand(com, lang, _): AxumCommand<Deposit, F>,
 ) -> Result<Vec<u8>, (StatusCode, String)> {
     let res = svc.apply(key, TransactionCommand::Deposit(com)).await;
-    unis::into(res, &lang)
+    unis::axum::into(res, &lang)
 }
 
 /// 取款
@@ -79,7 +79,7 @@ pub async fn withdraw<F>(
     AxumCommand(com, lang, _): AxumCommand<Withdraw, F>,
 ) -> Result<Vec<u8>, (StatusCode, String)> {
     let res = svc.apply(key, TransactionCommand::Withdraw(com)).await;
-    unis::into(res, &lang)
+    unis::axum::into(res, &lang)
 }
 
 /// 转入
@@ -90,7 +90,7 @@ pub async fn transfer_in<F>(
     AxumCommand(com, lang, _): AxumCommand<TransferIn, F>,
 ) -> Result<Vec<u8>, (StatusCode, String)> {
     let res = svc.apply(key, TransactionCommand::TransferIn(com)).await;
-    unis::into(res, &lang)
+    unis::axum::into(res, &lang)
 }
 
 /// 转出
@@ -101,7 +101,7 @@ pub async fn transfer_out<F>(
     AxumCommand(com, lang, _): AxumCommand<TransferOut, F>,
 ) -> Result<Vec<u8>, (StatusCode, String)> {
     let res = svc.apply(key, TransactionCommand::TransferOut(com)).await;
-    unis::into(res, &lang)
+    unis::axum::into(res, &lang)
 }
 
 #[derive(OpenApi)]

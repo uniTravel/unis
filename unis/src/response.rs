@@ -22,11 +22,11 @@ pub enum UniResponse {
     CodeError = 13,
     /// 消息处理错误
     MsgError = 14,
-    /// 写入事件流错误
+    /// 写入流错误
     WriteError = 15,
-    /// 读取事件流错误
+    /// 读取流错误
     ReadError = 16,
-    /// 写入命令流错误
+    /// 发送命令错误
     SendError = 17,
     /// 命令结果反馈通道意外关闭
     ResponseError = 18,
@@ -75,9 +75,9 @@ impl std::fmt::Display for UniResponse {
             UniResponse::CheckError => write!(f, "命令无法应用到聚合"),
             UniResponse::CodeError => write!(f, "序列化错误"),
             UniResponse::MsgError => write!(f, "消息处理错误"),
-            UniResponse::WriteError => write!(f, "写入事件流错误"),
-            UniResponse::ReadError => write!(f, "读取事件流错误"),
-            UniResponse::SendError => write!(f, "写入命令流错误"),
+            UniResponse::WriteError => write!(f, "写入流错误"),
+            UniResponse::ReadError => write!(f, "读取流错误"),
+            UniResponse::SendError => write!(f, "发送命令错误"),
             UniResponse::ResponseError => write!(f, "命令结果反馈通道意外关闭"),
             UniResponse::CacheError => write!(f, "缓存错误"),
         }

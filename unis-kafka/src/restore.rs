@@ -2,18 +2,19 @@ use ahash::{AHashMap, AHashSet};
 use rdkafka::{
     ClientConfig, Message, Offset, TopicPartitionList,
     consumer::{BaseConsumer, Consumer},
+    util::Timeout,
 };
 use std::{sync::LazyLock, time::SystemTime};
 use tracing::{debug, error};
 use uuid::Uuid;
 
-use crate::config::SubscriberConfig;
-use unis::{UniResponse, errors::UniError};
+use unis::{UniResponse, diagnose::UniError};
 
 static CONFIG: LazyLock<ClientConfig> = LazyLock::new(|| {
+    let bootstrap = crate::config::load_bootstrap();
     let mut config = ClientConfig::new();
     config
-        .set("bootstrap.servers", &SubscriberConfig::get().bootstrap)
+        .set("bootstrap.servers", bootstrap)
         .set("group.id", "agg-reader")
         .set("auto.offset.reset", "earliest")
         .set("enable.auto.commit", "false")
@@ -28,7 +29,6 @@ pub(crate) async fn restore(
     latest: i64,
 ) -> Result<AHashMap<Uuid, (Vec<(u64, Vec<u8>)>, AHashSet<[u8; 16]>)>, UniError> {
     debug!(name, "开始恢复最近 {latest} 小时的聚合操作记录");
-    let cfg_subscriber = SubscriberConfig::get();
     let mut agg_coms: AHashMap<Uuid, (Vec<(u64, Vec<u8>)>, AHashSet<[u8; 16]>)> = AHashMap::new();
     let mut tpl = TopicPartitionList::new();
     let consumer = CONFIG
@@ -46,7 +46,7 @@ pub(crate) async fn restore(
         .add_partition_offset(name, partition, Offset::Offset(start_time))
         .map_err(|e| UniError::ReadError(e.to_string()))?;
     let offset = if let Some(tp) = consumer
-        .offsets_for_times(seek_tpl, cfg_subscriber.timeout)
+        .offsets_for_times(seek_tpl, Timeout::Never)
         .map_err(|e| UniError::ReadError(e.to_string()))?
         .elements()
         .first()
@@ -88,7 +88,7 @@ pub(crate) async fn restore(
     tpl.add_partition_offset(name, partition, offset)
         .map_err(|e| UniError::ReadError(e.to_string()))?;
     let (low, high) = consumer
-        .fetch_watermarks(name, partition, cfg_subscriber.timeout)
+        .fetch_watermarks(name, partition, Timeout::Never)
         .map_err(|e| UniError::ReadError(e.to_string()))?;
     debug!(name, "分区 {partition} 水位：{low} ~ {high}");
 
@@ -98,7 +98,7 @@ pub(crate) async fn restore(
 
     debug!(name, "开始读取事件流数据");
     loop {
-        match consumer.poll(cfg_subscriber.timeout) {
+        match consumer.poll(Timeout::Never) {
             Some(Ok(msg)) => {
                 let agg_id = crate::get_agg_key(&msg)?;
                 let headers = msg.headers().ok_or("消息头不存在")?;
@@ -120,7 +120,7 @@ pub(crate) async fn restore(
 
                 debug!(name, %agg_id, "分区 {partition}：偏移 {} 读到聚合", msg.offset());
                 if msg.offset() + 1 == high {
-                    debug!(name, "分区 {partition} 消费到高水位");
+                    debug!(name, %agg_id, "分区 {partition} 消费到高水位");
                     break;
                 }
             }

@@ -11,11 +11,14 @@ use tokio::{
     sync::{OwnedSemaphorePermit, mpsc},
     time::Duration,
 };
-use tracing::{debug, error, info};
+use tracing::{Instrument, Span, debug, error, info};
 use uuid::Uuid;
 
-use crate::config::SubscriberConfig;
-use unis::{errors::UniError, subscriber};
+use crate::config::subscriber::SubscriberConfig;
+use unis::{
+    diagnose::{UniError, WRITE},
+    subscriber,
+};
 
 static TP_CONFIG: LazyLock<ClientConfig> = LazyLock::new(|| {
     let mut config = ClientConfig::new();
@@ -69,8 +72,8 @@ impl subscriber::Stream for Stream {
     }
 
     async fn warmed(&self, name: &'static str) {
-        if let Err(e) = self.warmup_tx.send(self.partition) {
-            error!(name, error = ?e, "发送预热完成信号失败");
+        if let Err(_) = self.warmup_tx.send(self.partition) {
+            error!(name, "发送预热完成信号失败");
         }
     }
 
@@ -114,6 +117,7 @@ impl subscriber::Stream for Stream {
             match self.producer.send_result(record) {
                 Ok(fut) => {
                     let unassign_tx = self.unassign_tx.clone();
+                    let sp = Span::current();
                     tokio::spawn(async move {
                         match fut.await {
                             Ok(Ok(Delivery {
@@ -127,18 +131,18 @@ impl subscriber::Stream for Stream {
                             }
                             Ok(Err((e, _))) => {
                                 drop(permit);
-                                error!(name, %agg_id, error = ?e, "事件写入失败，交出分区");
-                                if let Err(e) = unassign_tx.send(partition) {
-                                    error!(name, error = ?e, "解绑分区接收端已关闭");
+                                error!(name, %agg_id, cause = WRITE, "事件写入失败，交出分区：{e}");
+                                if let Err(_) = unassign_tx.send(partition) {
+                                    error!(name, "发送解绑分区指令失败");
                                 }
                             }
                             Err(_) => (),
                         }
-                    });
+                    }.instrument(sp));
                     return true;
                 }
                 Err((e @ KafkaError::MessageProduction(RDKafkaErrorCode::QueueFull), rec)) => {
-                    error!(name, %agg_id, error = ?e, "事件写入失败");
+                    error!(name, %agg_id, cause = WRITE, "事件写入失败：{e}");
                     record = rec;
                     tokio::time::sleep(backoff).await;
                     backoff = (backoff * 2).min(Duration::from_millis(50));
@@ -151,16 +155,16 @@ impl subscriber::Stream for Stream {
                     ),
                     _,
                 )) => {
-                    error!(name, %agg_id, error = ?e, "事件写入失败");
+                    error!(name, %agg_id, cause = WRITE, "事件写入失败：{e}");
                     let e = UniError::WriteError(e.to_string());
                     self.respond(name, agg_id, com_id, span_id, e, permit).await;
                     return false;
                 }
                 Err((e, _)) => {
                     drop(permit);
-                    error!(name, %agg_id, error = ?e, "事件写入失败，交出分区");
-                    if let Err(e) = self.unassign_tx.send(partition) {
-                        error!(name, error = ?e, "解绑分区接收端已关闭");
+                    error!(name, %agg_id, cause = WRITE, "事件写入失败，交出分区：{e}");
+                    if let Err(_) = self.unassign_tx.send(partition) {
+                        error!(name, "发送解绑分区指令失败");
                     }
                     return false;
                 }
@@ -179,11 +183,15 @@ impl subscriber::Stream for Stream {
     ) {
         let partition = self.partition;
         let producer = Arc::clone(&self.producer);
-        tokio::spawn(async move {
-            super::stream::respond(
-                producer, name, partition, agg_id, com_id, span_id, e, permit,
-            )
-            .await;
-        });
+        let sp = Span::current();
+        tokio::spawn(
+            async move {
+                super::stream::respond(
+                    producer, name, partition, agg_id, com_id, span_id, e, permit,
+                )
+                .await;
+            }
+            .instrument(sp),
+        );
     }
 }

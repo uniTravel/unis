@@ -22,8 +22,8 @@ pub use verify::verify;
 
 use crate::Account;
 use unis::{
+    diagnose::UniError,
     domain::{Command, CommandEnum, Event},
-    errors::UniError,
     macros::{command_enum, event_enum},
 };
 

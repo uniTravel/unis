@@ -9,18 +9,14 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-redis = []
-postgres = []
-cache = ["redis", "postgres"]
-subscriber = ["cache"]
-sender = []
+subscriber = ["reader"]
+sender = ["dep:http"]
+reader = ["dep:redis", "dep:sqlx"]
 axum = ["dep:axum", "dep:tower", "sender"]
 test-utils = []
 
 [dependencies]
 unis-macros.workspace = true
-redis.workspace = true
-sqlx.workspace = true
 
 uuid.workspace = true
 ahash.workspace = true
@@ -31,11 +27,13 @@ serde_json.workspace = true
 rkyv.workspace = true
 config.workspace = true
 validator.workspace = true
-http.workspace = true
 opentelemetry.workspace = true
-opentelemetry_sdk.workspace = true
 tracing-opentelemetry.workspace = true
 
+redis = { workspace = true, optional = true }
+sqlx = { workspace = true, optional = true }
+
+http = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
 tower = { version = "0.5", features = ["util"], optional = true }
 

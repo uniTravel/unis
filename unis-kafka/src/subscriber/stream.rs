@@ -8,7 +8,7 @@ use tokio::sync::OwnedSemaphorePermit;
 use tracing::{debug, error, info};
 use uuid::Uuid;
 
-use unis::errors::UniError;
+use unis::diagnose::{UniError, WRITE};
 
 pub async fn respond(
     producer: Arc<FutureProducer>,
@@ -52,12 +52,12 @@ pub async fn respond(
             timestamp: _,
         }) => {
             drop(permit);
-            info!(name, %agg_id, "'{e}'反馈成功");
+            info!(name, %agg_id, "成功反馈'{e}'");
             debug!(name, %agg_id, "反馈写到分区 {partition} 偏移 {offset}");
         }
         Err((e, _)) => {
             drop(permit);
-            error!(name, %agg_id, error = ?e, "'{evt}'反馈失败");
+            error!(name, %agg_id, cause = WRITE, "未能反馈'{evt}'：{e}");
         }
     }
 }

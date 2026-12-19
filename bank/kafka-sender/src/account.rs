@@ -1,7 +1,7 @@
 use axum::{Extension, Router, extract::State, http::StatusCode};
 use domain::account::*;
 use std::sync::Arc;
-use unis::{AxumCommand, UniKey, sender::Sender};
+use unis::{axum::AxumCommand, sender::Sender, sender::UniKey};
 use unis_kafka::sender::KafkaSender;
 use utoipa::OpenApi;
 
@@ -13,7 +13,7 @@ pub async fn create<F>(
     AxumCommand(com, lang, _): AxumCommand<CreateAccount, F>,
 ) -> Result<Vec<u8>, (StatusCode, String)> {
     let res = svc.apply(key, AccountCommand::Create(com)).await;
-    unis::into(res, &lang)
+    unis::axum::into(res, &lang)
 }
 
 /// 审核账户申请
@@ -24,7 +24,7 @@ pub async fn verify<F>(
     AxumCommand(com, lang, _): AxumCommand<VerifyAccount, F>,
 ) -> Result<Vec<u8>, (StatusCode, String)> {
     let res = svc.apply(key, AccountCommand::Verify(com)).await;
-    unis::into(res, &lang)
+    unis::axum::into(res, &lang)
 }
 
 /// 审批账户申请
@@ -35,7 +35,7 @@ pub async fn approve<F>(
     AxumCommand(com, lang, _): AxumCommand<ApproveAccount, F>,
 ) -> Result<Vec<u8>, (StatusCode, String)> {
     let res = svc.apply(key, AccountCommand::Approve(com)).await;
-    unis::into(res, &lang)
+    unis::axum::into(res, &lang)
 }
 
 /// 调整账户限额
@@ -46,7 +46,7 @@ pub async fn limit<F>(
     AxumCommand(com, lang, _): AxumCommand<LimitAccount, F>,
 ) -> Result<Vec<u8>, (StatusCode, String)> {
     let res = svc.apply(key, AccountCommand::Limit(com)).await;
-    unis::into(res, &lang)
+    unis::axum::into(res, &lang)
 }
 
 #[derive(OpenApi)]

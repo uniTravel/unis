@@ -1,6 +1,12 @@
 //! # **unis** 应用上下文
 #![allow(unused_imports)]
 
+mod name;
+
+pub(crate) use name::NAME;
+
+pub use name::Name;
+
 use ahash::{AHashSet, RandomState};
 use dashmap::DashMap;
 use rkyv::{
@@ -32,6 +38,10 @@ pub async fn context() -> &'static Context {
         .get_or_init(|| async {
             let ctx = Arc::new(Context::new());
             let ctx_clone = Arc::clone(&ctx);
+            #[cfg(feature = "reader")]
+            crate::reader::valkey::init()
+                .await
+                .expect("valkey ConnectionManager 初始化失败");
             tokio::spawn(async move {
                 shutdown_signal().await;
                 ctx_clone.shutdown().await;
@@ -75,9 +85,9 @@ impl Context {
         <C::E as Archive>::Archived: rkyv::Deserialize<C::E, Strategy<Pool, Error>>,
         S: crate::subscriber::Subscriber<C::A, C, C::E>,
     {
-        let type_name = std::any::type_name::<C>();
+        let name = C::A::name();
         if let Err(e) = S::launch(self).await {
-            error!(type_name, e);
+            error!(name, "{e}");
             self.shutdown().await;
             self.all_done().await;
             panic!("异常退出订阅者初始设置")
@@ -93,11 +103,11 @@ impl Context {
         <C::E as Archive>::Archived: rkyv::Deserialize<C::E, Strategy<Pool, Error>>,
         S: crate::sender::Sender<C::A, C, C::E>,
     {
-        let type_name = std::any::type_name::<C>();
+        let name = C::A::name();
         match S::new(self).await {
             Ok(sender) => sender,
             Err(e) => {
-                error!(type_name, e);
+                error!(name, "{e}");
                 self.shutdown().await;
                 self.all_done().await;
                 panic!("异常退出发送者初始设置")
@@ -106,30 +116,23 @@ impl Context {
     }
 
     /// 启用无需通知优雅退出的异步任务
-    pub async fn spawn<F, Fut>(&self, task: F)
+    pub async fn spawn<Fut>(&self, task: Fut)
     where
-        F: FnOnce(Arc<Notify>) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
         let mut tasks = self.tasks.lock().await;
-        let ready = Arc::new(Notify::new());
-        let waiter = Arc::clone(&ready);
-        tasks.spawn(task(ready));
-        waiter.notified().await;
+        tasks.spawn(task);
     }
 
     /// 启用需要通知优雅退出的异步任务
     pub async fn spawn_notify<F, Fut>(&self, task: F)
     where
-        F: FnOnce(Arc<Notify>, Arc<Notify>) -> Fut + Send + 'static,
+        F: FnOnce(Arc<Notify>) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
         let mut tasks = self.tasks.lock().await;
-        let ready = Arc::new(Notify::new());
         let notify = Arc::clone(&self.notify);
-        let waiter = Arc::clone(&ready);
-        tasks.spawn(task(ready, notify));
-        waiter.notified().await;
+        tasks.spawn(task(notify));
     }
 
     async fn shutdown(&self) {
@@ -148,7 +151,7 @@ impl Context {
         let mut tasks = self.tasks.lock().await;
         while let Some(result) = tasks.join_next().await {
             if let Err(e) = result {
-                error!(error = ?e, "后台任务发生错误");
+                error!("后台任务发生错误：{e}");
             }
         }
         info!("优雅退出所有后台任务");

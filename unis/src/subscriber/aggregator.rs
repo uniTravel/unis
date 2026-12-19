@@ -1,7 +1,3 @@
-//! # **unis** 聚合器
-//!
-//!
-
 use ahash::{AHashMap, AHashSet};
 use rkyv::{
     Archive, Deserialize,
@@ -11,7 +7,7 @@ use rkyv::{
 };
 use std::{marker::PhantomData, sync::Arc};
 use tokio::{
-    sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc},
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc},
     time::{self, Duration, Instant, MissedTickBehavior},
 };
 use tracing::{Instrument, debug, error, info, info_span, warn};
@@ -19,11 +15,11 @@ use tracing_opentelemetry::OpenTelemetrySpanExt;
 use uuid::Uuid;
 
 use crate::{
-    cache::load,
+    app::Name,
     config::SubscribeConfig,
+    diagnose::{Cause, UniError},
     domain::{Aggregate, CommandEnum, EventEnum},
-    errors::UniError,
-    name::Name,
+    reader::Reader,
     subscriber::{Com, Stream},
 };
 
@@ -56,7 +52,6 @@ where
         stream: Arc<impl Stream>,
         semaphore: Arc<Semaphore>,
         mut rx: mpsc::Receiver<Com<C>>,
-        ready: Arc<Notify>,
     ) {
         let latest = cfg.retain.try_into().expect("缓存保留时长数据转换错误");
         let mut caches: AHashMap<
@@ -74,14 +69,14 @@ where
         match stream.restore(name, latest).await {
             Ok(agg_coms) => {
                 for (agg_id, (evts, coms)) in agg_coms {
-                    match load::<A>(agg_id).await {
+                    match Reader::<A>::load(agg_id).await {
                         Ok(mut agg) => {
                             let checkpoint = agg.revision();
                             for (revision, evt_data) in evts {
                                 if revision > checkpoint {
                                     match E::from_bytes(&evt_data) {
                                         Ok(evt) => evt.replay(&mut agg),
-                                        Err(e) => panic!("重播事件失败: {e}"),
+                                        Err(e) => panic!("{name} 重播事件失败: {e}"),
                                     }
                                 }
                             }
@@ -96,17 +91,16 @@ where
                             ));
                             caches.insert(agg_id, (agg_tx, Instant::now()));
                         }
-                        Err(e) => panic!("缓存读取聚合失败: {e}"),
+                        Err(e) => panic!("{name} 获取聚合读模型失败：{e}"),
                     }
                 }
             }
-            Err(e) => panic!("恢复聚合操作记录失败：{e}"),
+            Err(e) => panic!("{name} 恢复聚合操作记录失败：{e}"),
         }
         info!(name, "成功恢复最近 {latest} 小时的聚合操作记录");
         info!(name, "聚合器准备就绪");
         stream.warmed(name).await;
 
-        ready.notify_one();
         loop {
             tokio::select! {
                 biased;
@@ -135,13 +129,14 @@ where
                         let _ = sp.set_parent(com.cx.clone());
                         async {
                             let agg_id = com.agg_id;
+                            info!(name, %agg_id, "申请许可");
                             match semaphore.clone().acquire_owned().await {
                                 Ok(permit) => {
                                     info!(name, %agg_id, "开始分派命令");
                                     if let Some((agg_tx, instant)) = caches.get_mut(&agg_id) {
                                         *instant = Instant::now();
-                                        if let Err(e) = agg_tx.send((com, permit)) {
-                                            error!(name, %agg_id, error = ?e, "分派命令失败");
+                                        if let Err(_) = agg_tx.send((com, permit)) {
+                                            error!(name, %agg_id, "分派命令失败");
                                         }
                                     } else {
                                         info!(name, %agg_id, "创建命令处理器");
@@ -155,12 +150,12 @@ where
                                                 AHashSet::new(),
                                                 agg_rx,
                                             ));
-                                            if let Err(e) = agg_tx.send((com, permit)) {
-                                                error!(name, %agg_id, error = ?e, "分派命令失败");
+                                            if let Err(_) = agg_tx.send((com, permit)) {
+                                                error!(name, %agg_id, "分派命令失败");
                                             }
                                             caches.insert(agg_id, (agg_tx, Instant::now()));
                                         } else {
-                                            match load::<A>(agg_id).await {
+                                            match Reader::<A>::load(agg_id).await {
                                                 Ok(agg) => {
                                                     let (agg_tx, agg_rx) = mpsc::unbounded_channel::<(Com<C>, OwnedSemaphorePermit)>();
                                                     tokio::spawn(Self::process(
@@ -170,17 +165,19 @@ where
                                                         AHashSet::new(),
                                                         agg_rx,
                                                     ));
-                                                    if let Err(e) = agg_tx.send((com, permit)) {
-                                                        error!(name, %agg_id, error = ?e, "分派命令失败");
+                                                    if let Err(_) = agg_tx.send((com, permit)) {
+                                                        error!(name, %agg_id, "分派命令失败");
                                                     }
                                                     caches.insert(agg_id, (agg_tx, Instant::now()));
                                                 }
-                                                Err(e) => error!(name, %agg_id, error = ?e, "缓存读取聚合失败"),
+                                                Err(e) => {
+                                                    stream.respond(name, agg_id, com.com_id, com.span_id, e, permit).await;
+                                                }
                                             }
                                         }
                                     }
                                 }
-                                Err(e) => error!(name, %agg_id, error = ?e, "获取信号许可失败"),
+                                Err(_) => error!(name, %agg_id, "获取信号许可失败"),
                             }
                         }.instrument(sp).await;
                     }
@@ -242,18 +239,18 @@ where
                                     {
                                         agg = na;
                                         coms.insert(com_id);
-                                        debug!("聚合版本：{}", agg.revision());
+                                        debug!(name, %agg_id, "聚合版本：{}", agg.revision());
                                     }
                                 }
                                 Err(e) => {
-                                    error!(name, %agg_id, error = ?e, "事件序列化错误");
+                                    error!(name, %agg_id, cause = e.code(), "事件{e}");
                                     stream
                                         .respond(name, agg_id, com_id, span_id, e, permit)
                                         .await;
                                 }
                             },
                             Err(e) => {
-                                error!(name, %agg_id, error = ?e, "命令预处理错误");
+                                error!(name, %agg_id, cause = e.code(), "{e}");
                                 stream
                                     .respond(name, agg_id, com_id, span_id, e, permit)
                                     .await;

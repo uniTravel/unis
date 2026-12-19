@@ -15,7 +15,7 @@ use rkyv::{
 use std::future::Future;
 use uuid::Uuid;
 
-use crate::errors::{CheckError, UniError};
+use crate::diagnose::{CheckError, UniError};
 
 /// 聚合特征
 pub trait Aggregate:

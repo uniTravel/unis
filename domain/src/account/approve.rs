@@ -1,6 +1,6 @@
 use unis::{
+    diagnose::CheckError,
     domain::{Command, Event},
-    errors::CheckError,
     macros::{command, event},
 };
 

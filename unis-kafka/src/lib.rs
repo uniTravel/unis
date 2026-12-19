@@ -7,8 +7,6 @@
 mod config;
 mod restore;
 
-#[cfg(feature = "cache")]
-pub mod cache;
 #[cfg(feature = "sender")]
 pub mod sender;
 #[cfg(feature = "subscriber")]
@@ -18,7 +16,7 @@ use rdkafka::{
     Message,
     message::{BorrowedHeaders, BorrowedMessage, Headers},
 };
-use unis::{UniResponse, errors::UniError};
+use unis::{UniResponse, diagnose::UniError};
 use uuid::Uuid;
 
 #[inline(always)]
