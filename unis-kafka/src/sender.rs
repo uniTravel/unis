@@ -16,12 +16,11 @@ use rkyv::{
     ser::allocator::Arena,
 };
 use std::{
-    any::TypeId,
     marker::PhantomData,
     sync::{Arc, LazyLock},
 };
 use tokio::{
-    sync::{Notify, mpsc, oneshot},
+    sync::{mpsc, oneshot},
     time::{Duration, Instant, MissedTickBehavior, interval_at},
 };
 use tracing::{Instrument, debug, error, info, info_span, warn};
@@ -31,12 +30,14 @@ use uuid::Uuid;
 use crate::config::sender::SenderConfig;
 use unis::{
     UniResponse,
-    app::Name,
+    app::{Gate, Name},
     config::SendConfig,
-    diagnose::{Cause, READ, UniError},
+    diagnose::{Cause, READ, SEND, UniError},
     domain::{Aggregate, CommandEnum, EventEnum},
-    sender::{self, Sender, Todo},
+    sender::{Sender, Todo},
 };
+
+pub use unis::app::app;
 
 static SHARED_CP: LazyLock<Arc<FutureProducer>> = LazyLock::new(|| {
     let mut config = ClientConfig::new();
@@ -86,30 +87,17 @@ where
         self.name
     }
 
-    async fn new(ctx: &'static unis::app::Context) -> Result<Self, String> {
-        {
-            let mut types = sender::TYPES.lock().unwrap();
-            if !types.insert(TypeId::of::<C>()) {
-                return Err("重复初始设置命令发送者".to_string());
-            }
-        }
+    async fn new(app: &'static unis::app::App) -> Self {
         let cfg_sender = SenderConfig::get();
         let name = A::name();
-        let cfg_name = name.rsplit(".").next().ok_or("获取聚合名称失败")?;
-        let settings = cfg_sender
-            .tc
-            .get(cfg_name)
-            .ok_or("获取发送者消费配置失败")?;
+        let cfg_name = name.rsplit(".").next().expect("获取聚合名称失败");
+        let settings = cfg_sender.tc.get(cfg_name).expect("获取发送者消费配置失败");
         let cfg = cfg_sender.sender.get(cfg_name);
         let producer = match cfg.hotspot {
-            true => Arc::new(
-                CP_CONFIG
-                    .create()
-                    .map_err(|e| format!("聚合命令生产者创建失败：{e}"))?,
-            ),
+            true => Arc::new(CP_CONFIG.create().expect("聚合命令生产者创建失败")),
             false => SHARED_CP.clone(),
         };
-        info!(name, "成功创建聚合命令生产者");
+        info!(name, "成功创建命令生产者");
 
         let mut config = ClientConfig::new();
         for (key, value) in settings {
@@ -117,27 +105,19 @@ where
         }
         config.set("bootstrap.servers", &cfg_sender.bootstrap);
         config.set("group.id", format!("{name}-{}", cfg_sender.hostname));
-        let tc: Arc<StreamConsumer> = Arc::new(
-            config
-                .create()
-                .map_err(|e| format!("发送者消费创建失败：{e}"))?,
-        );
-        tc.subscribe(&[name])
-            .map_err(|e| format!("订阅聚合类型事件流失败：{e}"))?;
-        info!(name, "成功订阅聚合类型事件流");
+        let tc: Arc<StreamConsumer> = Arc::new(config.create().expect("发送者消费创建失败"));
+        tc.subscribe(&[name]).expect("订阅事件流失败");
+        info!(name, "成功订阅事件流");
 
         let (tx, rx) = mpsc::unbounded_channel::<Todo<A, C, E>>();
-        ctx.spawn_notify(move |notify| Self::respond(name, producer, cfg, rx, notify))
-            .await;
-        let tx_clone = tx.clone();
-        ctx.spawn_notify(move |notify| Self::consume(name, tc, tx_clone, notify))
-            .await;
+        app.spawn(Self::consume(app, name, tc, tx.clone()));
+        app.spawn(Self::respond(app, name, producer, cfg, rx));
 
-        Ok(Self {
+        Self {
             name,
             tx,
             _marker: PhantomData,
-        })
+        }
     }
 }
 
@@ -151,11 +131,11 @@ where
     <E as Archive>::Archived: Deserialize<E, Strategy<Pool, Error>>,
 {
     async fn respond(
+        app: &'static unis::app::App,
         name: &'static str,
         producer: Arc<FutureProducer>,
         cfg: &SendConfig,
         mut rx: mpsc::UnboundedReceiver<Todo<A, C, E>>,
-        notify: Arc<Notify>,
     ) {
         let name_com = A::name_com();
         let mut arena = Arena::new();
@@ -173,13 +153,23 @@ where
         let start = Instant::now();
         let mut interval = interval_at(start, Duration::from_mins(cfg.interval));
         interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        app.send(unis::app::Init::Success);
 
-        let notified = notify.notified();
-        tokio::pin!(notified);
+        let ct = app.cancellation();
+        let mut gate = app.gate();
+        if let Err(_) = gate.wait_for(|g| *g != Gate::Pending).await {
+            debug!(name, "启动闸门通道发送端已关闭");
+            return;
+        }
+        if *gate.borrow() == Gate::Cancel {
+            return;
+        }
+        info!(name, "启动命令处理");
+
         loop {
             tokio::select! {
                 biased;
-                _ = &mut notified => {
+                _ = ct.cancelled() => {
                     info!(name, "收到关闭信号，开始优雅退出");
                     break;
                 }
@@ -197,7 +187,7 @@ where
                                 Some((_, (Some(rep), None, _))) => {
                                     warn!(name, %agg_id, "已有相同的积压命令");
                                     if let Err(_) = rep.send(Err(UniResponse::Conflict)) {
-                                        error!(name, %agg_id, "命令结果反馈通道已关闭");
+                                        warn!(name, %agg_id, "命令结果反馈通道已关闭");
                                     }
                                     rs.insert(com_id, (Some(res_tx), None, Instant::now()));
                                     info!(name, %agg_id, "以新的命令反馈通道替换原有");
@@ -205,7 +195,7 @@ where
                                 Some((_, (None, Some(res), _))) => {
                                     info!(name, %agg_id, "已有命令结果");
                                     if let Err(_) = res_tx.send(res) {
-                                        error!(name, %agg_id, "命令结果反馈通道已关闭");
+                                        warn!(name, %agg_id, "命令结果反馈通道已关闭");
                                     }
                                 }
                                 Some(_) => error!(name, %agg_id, "请求反馈进入非法处理分支"),
@@ -239,7 +229,6 @@ where
                                                 match producer
                                                     .send(record, SenderConfig::get().timeout)
                                                     .await
-                                                    .map_err(|(e, _)| UniError::SendError(e.to_string()))
                                                     .map(
                                                         |Delivery {
                                                             partition,
@@ -253,10 +242,10 @@ where
                                                         rs.insert(com_id, (Some(res_tx), None, Instant::now()));
                                                         info!(name, %agg_id, "命令已写入 Kafka");
                                                     }
-                                                    Err(e) => {
-                                                        error!(name, %agg_id, cause = e.code(), "{e}");
-                                                        if let Err(_) = res_tx.send(Err(e.response())) {
-                                                            error!(name, %agg_id, "命令结果反馈通道已关闭");
+                                                    Err((e,_)) => {
+                                                        error!(name, %agg_id, cause = SEND, "{e}");
+                                                        if let Err(_) = res_tx.send(Err(UniResponse::SendError)) {
+                                                            warn!(name, %agg_id, "命令结果反馈通道已关闭");
                                                         }
                                                     }
                                                 }
@@ -265,8 +254,8 @@ where
                                     }
                                     Err(e) => {
                                         error!(name, %agg_id, cause = e.code(), "{e}");
-                                        if let Err(_) = res_tx.send(Err(e.response())) {
-                                            error!(name, %agg_id, "命令结果反馈通道已关闭");
+                                        if let Err(_) = res_tx.send(Err(UniResponse::CodeError)) {
+                                            warn!(name, %agg_id, "命令结果反馈通道已关闭");
                                         }
                                     }
                                 }
@@ -277,7 +266,7 @@ where
                         match rs.remove(&com_id) {
                             Some((_, (Some(res_tx), None, _))) => {
                                 if let Err(_) = res_tx.send(res) {
-                                    error!(name, %agg_id, "命令结果反馈通道已关闭");
+                                    warn!(name, %agg_id, "命令结果反馈通道已关闭");
                                 }
                             }
                             Some(_) => error!(name, %agg_id, "发送反馈进入非法处理分支"),
@@ -296,17 +285,26 @@ where
     }
 
     async fn consume(
+        app: &'static unis::app::App,
         name: &'static str,
         tc: Arc<StreamConsumer>,
         tx: mpsc::UnboundedSender<Todo<A, C, E>>,
-        notify: Arc<Notify>,
     ) {
-        let notified = notify.notified();
-        tokio::pin!(notified);
+        let ct = app.cancellation();
+        let mut gate = app.gate();
+        if let Err(_) = gate.wait_for(|g| *g != Gate::Pending).await {
+            debug!(name, "启动闸门通道发送端已关闭");
+            return;
+        }
+        if *gate.borrow() == Gate::Cancel {
+            return;
+        }
+        info!(name, "启动事件消费");
+
         loop {
             tokio::select! {
                 biased;
-                _ = &mut notified => {
+                _ = ct.cancelled() => {
                     info!(name, "收到关闭信号，开始优雅退出");
                     break;
                 }
@@ -314,7 +312,7 @@ where
                     Ok(msg) => match process_message(&msg) {
                         Ok((agg_id, com_id, res)) => {
                             if let Err(_) = tx.send(Todo::Response { agg_id, com_id, res }) {
-                                error!(name, %agg_id, "发送聚合命令反馈错误");
+                                debug!(name, %agg_id, "发送命令结果失败");
                             }
                         }
                         Err(e) => error!(name, cause = e.code(), "{e}"),

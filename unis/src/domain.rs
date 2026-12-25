@@ -107,7 +107,7 @@ where
 
     /// 处理命令
     #[inline]
-    fn process(self, na: &mut Self::A) -> Result<Self::E, UniError> {
+    fn process(self, na: &mut Self::A) -> Result<Self::E, CheckError> {
         self.check(&na)?;
         let evt = self.apply(&na);
         evt.process(na);
@@ -181,7 +181,7 @@ where
     type E: EventEnum<A = Self::A>;
 
     /// 执行命令枚举
-    fn apply(self, agg: &mut Self::A) -> impl Future<Output = Result<Self::E, UniError>> + Send;
+    fn apply(self, agg: &mut Self::A) -> impl Future<Output = Result<Self::E, CheckError>> + Send;
     /// 判断是否创建聚合的命令
     fn ctor(&self) -> bool;
 

@@ -42,7 +42,7 @@ pub use withdraw::withdraw;
 
 use crate::Transaction;
 use unis::{
-    diagnose::UniError,
+    diagnose::CheckError,
     domain::{Command, CommandEnum, Event},
     macros::{command_enum, event_enum},
 };
@@ -78,7 +78,7 @@ impl CommandEnum for TransactionCommand {
     type E = TransactionEvent;
 
     #[inline(always)]
-    async fn apply(self, agg: &mut Self::A) -> Result<Self::E, UniError> {
+    async fn apply(self, agg: &mut Self::A) -> Result<Self::E, CheckError> {
         match self {
             TransactionCommand::InitPeriod(com) => {
                 Ok(TransactionEvent::PeriodInited(com.process(agg)?))

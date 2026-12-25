@@ -59,7 +59,7 @@ static CONFIG: LazyLock<Config> = LazyLock::new(|| {
         .expect("加载配置失败")
 });
 
-/// 构建配置
+/// 获取应用配置
 pub fn get() -> &'static Config {
     &CONFIG
 }

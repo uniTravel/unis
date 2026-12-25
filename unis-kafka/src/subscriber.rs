@@ -20,23 +20,22 @@ use rkyv::{
     rancor::{Error, Strategy},
 };
 use std::{
-    any::TypeId,
     marker::PhantomData,
     sync::{Arc, Mutex},
 };
-use tokio::sync::{Notify, Semaphore, mpsc};
-use tracing::{error, info};
+use tokio::sync::{Semaphore, mpsc};
+use tracing::{debug, error, info};
 
 use crate::config::subscriber::SubscriberConfig;
 use unis::{
-    app::Name,
+    app::{Gate, Name},
     config::SubscribeConfig,
     diagnose::{BACK, Cause, READ, UniError},
     domain::{Aggregate, CommandEnum, EventEnum},
-    subscriber::{self, Aggregator, Com, Subscriber},
+    subscriber::{Aggregator, Com, Subscriber},
 };
 
-pub use unis::app::context;
+pub use unis::app::app;
 
 struct SubscriberContext<A, C, E>
 where
@@ -47,7 +46,7 @@ where
     E: EventEnum<A = A>,
     <E as Archive>::Archived: Deserialize<E, Strategy<Pool, Error>>,
 {
-    ctx: &'static unis::app::Context,
+    app: &'static unis::app::App,
     name: &'static str,
     cfg: &'static SubscribeConfig,
     warmup_tx: mpsc::UnboundedSender<i32>,
@@ -79,7 +78,7 @@ where
         let name = self.name;
         match rebalance {
             Rebalance::Assign(tpl) => {
-                let ctx = self.ctx;
+                let app = self.app;
                 let cfg = self.cfg;
                 if let Err(e) = c.pause(*tpl) {
                     error!(name, cause = BACK, "暂停消费失败：{e}");
@@ -96,21 +95,15 @@ where
                         let stream =
                             Arc::new(hotsopt::Stream::new(partition, warmup_tx, unassign_tx));
                         let semaphore = Arc::new(Semaphore::new(stream.sems));
-                        tokio::spawn(async move {
-                            ctx.spawn(Aggregator::<A, C, E>::launch(
-                                name, cfg, stream, semaphore, rx,
-                            ))
-                            .await;
-                        });
+                        app.spawn(Aggregator::<A, C, E>::launch(
+                            app, name, cfg, stream, semaphore, rx,
+                        ));
                     } else {
                         let stream = Arc::new(shared::Stream::new(partition, warmup_tx));
                         let semaphore = Arc::new(Semaphore::new(cfg.sems));
-                        tokio::spawn(async move {
-                            ctx.spawn(Aggregator::<A, C, E>::launch(
-                                name, cfg, stream, semaphore, rx,
-                            ))
-                            .await;
-                        });
+                        app.spawn(Aggregator::<A, C, E>::launch(
+                            app, name, cfg, stream, semaphore, rx,
+                        ));
                     }
                     parts.push((partition, tx));
                 }
@@ -150,21 +143,17 @@ where
     E: EventEnum<A = A>,
     <E as Archive>::Archived: Deserialize<E, Strategy<Pool, Error>>,
 {
-    async fn launch(ctx: &'static unis::app::Context) -> Result<(), String> {
-        {
-            let mut types = subscriber::TYPES.lock().unwrap();
-            if !types.insert(TypeId::of::<C>()) {
-                return Err("重复启动命令订阅者".to_string());
-            }
-        }
+    async fn launch(app: &'static unis::app::App) {
         let cfg_subscriber = SubscriberConfig::get();
         let name = A::name();
-        let cfg_name = name.rsplit(".").next().ok_or("获取聚合名称失败")?;
+        let cfg_name = name.rsplit(".").next().expect("获取聚合名称失败");
         let settings = cfg_subscriber
             .cc
             .get(cfg_name)
-            .ok_or("获取订阅者消费配置失败")?;
+            .expect("获取订阅者消费配置失败");
         let name_com = A::name_com();
+        let cfg = cfg_subscriber.subscriber.get(cfg_name);
+
         let mut config = ClientConfig::new();
         for (key, value) in settings {
             config.set(key, value);
@@ -173,28 +162,29 @@ where
         config.set("group.id", name_com);
         config.set("group.protocol", "consumer");
 
-        let cfg = cfg_subscriber.subscriber.get(cfg_name);
         let (warmup_tx, warmup_rx) = mpsc::unbounded_channel::<i32>();
         let (unassign_tx, unassign_rx) = mpsc::unbounded_channel::<i32>();
         let cc: StreamConsumer<SubscriberContext<A, C, E>> = config
             .create_with_context(SubscriberContext {
-                ctx,
+                app,
                 name,
                 cfg,
                 warmup_tx,
                 unassign_tx,
                 parts: Mutex::new(Vec::new()),
             })
-            .map_err(|e| format!("订阅者消费创建失败：{e}"))?;
-        cc.subscribe(&[name_com])
-            .map_err(|e| format!("订阅聚合命令流失败：{e}"))?;
-        info!(name, "成功订阅聚合命令流");
+            .expect("订阅者消费创建失败");
+        cc.subscribe(&[name_com]).expect("订阅命令流失败");
+        info!(name, "成功订阅命令流");
 
-        ctx.spawn_notify(move |notify| {
-            Self::consume(name, name_com, cc, warmup_rx, unassign_rx, notify)
-        })
-        .await;
-        Ok(())
+        app.spawn(Self::consume(
+            app,
+            name,
+            name_com,
+            cc,
+            warmup_rx,
+            unassign_rx,
+        ));
     }
 }
 
@@ -208,21 +198,29 @@ where
     <E as Archive>::Archived: Deserialize<E, Strategy<Pool, Error>>,
 {
     async fn consume(
+        app: &'static unis::app::App,
         name: &'static str,
         name_com: &'static str,
         cc: StreamConsumer<SubscriberContext<A, C, E>>,
         mut warmup_rx: mpsc::UnboundedReceiver<i32>,
         mut unassign_rx: mpsc::UnboundedReceiver<i32>,
-        notify: Arc<Notify>,
     ) {
         let sc = cc.context();
+        let ct = app.cancellation();
+        let mut gate = app.gate();
+        if let Err(_) = gate.wait_for(|g| *g != Gate::Pending).await {
+            debug!(name, "启动闸门通道发送端已关闭");
+            return;
+        }
+        if *gate.borrow() == Gate::Cancel {
+            return;
+        }
+        info!(name, "启动命令消费");
 
-        let notified = notify.notified();
-        tokio::pin!(notified);
         loop {
             tokio::select! {
                 biased;
-                _ = &mut notified => {
+                _ = ct.cancelled() => {
                     info!(name, "收到关闭信号，开始优雅退出");
                     break;
                 }
@@ -236,7 +234,7 @@ where
                                 error!(name, cause = BACK, "分区 {partition} 恢复消费失败：{e}");
                             }
                         }
-                        None => error!(name, "预热分区发送端已关闭"),
+                        None => debug!(name, "预热分区通道发送端已关闭"),
                     }
                 }
                 unassign = unassign_rx.recv() => {
@@ -256,7 +254,7 @@ where
                                 None => info!(name, "分区 {partition} 已移除"),
                             }
                         }
-                        None => error!(name, "解绑分区发送端已关闭"),
+                        None => debug!(name, "解绑分区通道发送端已关闭"),
                     }
                 }
                 data = cc.recv() => match data {
@@ -271,7 +269,7 @@ where
                                 } {
                                     Some(tx) => {
                                         if let Err(_) = tx.send(com).await {
-                                            error!(name, %agg_id, "提交聚合命令失败");
+                                            debug!(name, %agg_id, "转发命令失败");
                                         }
                                     }
                                     None => error!(name, %agg_id, "获取分区通道发送者失败"),

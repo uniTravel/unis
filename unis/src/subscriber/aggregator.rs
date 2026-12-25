@@ -15,9 +15,10 @@ use tracing_opentelemetry::OpenTelemetrySpanExt;
 use uuid::Uuid;
 
 use crate::{
-    app::Name,
+    UniResponse,
+    app::{App, Init, Name},
     config::SubscribeConfig,
-    diagnose::{Cause, UniError},
+    diagnose::Cause,
     domain::{Aggregate, CommandEnum, EventEnum},
     reader::Reader,
     subscriber::{Com, Stream},
@@ -47,13 +48,19 @@ where
 {
     /// 启动聚合器
     pub async fn launch(
+        app: &'static App,
         name: &'static str,
         cfg: &SubscribeConfig,
         stream: Arc<impl Stream>,
         semaphore: Arc<Semaphore>,
         mut rx: mpsc::Receiver<Com<C>>,
     ) {
-        let latest = cfg.retain.try_into().expect("缓存保留时长数据转换错误");
+        app.send(Init::Launch(name));
+        let Ok(latest) = cfg.retain.try_into() else {
+            error!("{name}：缓存保留时长数据转换错误");
+            app.send(Init::Fail);
+            return;
+        };
         let mut caches: AHashMap<
             Uuid,
             (
@@ -76,7 +83,11 @@ where
                                 if revision > checkpoint {
                                     match E::from_bytes(&evt_data) {
                                         Ok(evt) => evt.replay(&mut agg),
-                                        Err(e) => panic!("{name} 重播事件失败: {e}"),
+                                        Err(e) => {
+                                            error!("{name} 重播事件失败: {e}");
+                                            app.send(Init::Fail);
+                                            return;
+                                        }
                                     }
                                 }
                             }
@@ -91,14 +102,23 @@ where
                             ));
                             caches.insert(agg_id, (agg_tx, Instant::now()));
                         }
-                        Err(e) => panic!("{name} 获取聚合读模型失败：{e}"),
+                        Err(e) => {
+                            error!("{name} 获取聚合读模型失败：{e}");
+                            app.send(Init::Fail);
+                            return;
+                        }
                     }
                 }
             }
-            Err(e) => panic!("{name} 恢复聚合操作记录失败：{e}"),
+            Err(e) => {
+                error!("{name} 恢复聚合操作记录失败：{e}");
+                app.send(Init::Fail);
+                return;
+            }
         }
         info!(name, "成功恢复最近 {latest} 小时的聚合操作记录");
         info!(name, "聚合器准备就绪");
+        app.send(Init::Success);
         stream.warmed(name).await;
 
         loop {
@@ -136,7 +156,7 @@ where
                                     if let Some((agg_tx, instant)) = caches.get_mut(&agg_id) {
                                         *instant = Instant::now();
                                         if let Err(_) = agg_tx.send((com, permit)) {
-                                            error!(name, %agg_id, "分派命令失败");
+                                            debug!(name, %agg_id, "分派命令失败");
                                         }
                                     } else {
                                         info!(name, %agg_id, "创建命令处理器");
@@ -151,7 +171,7 @@ where
                                                 agg_rx,
                                             ));
                                             if let Err(_) = agg_tx.send((com, permit)) {
-                                                error!(name, %agg_id, "分派命令失败");
+                                                debug!(name, %agg_id, "分派命令失败");
                                             }
                                             caches.insert(agg_id, (agg_tx, Instant::now()));
                                         } else {
@@ -166,12 +186,21 @@ where
                                                         agg_rx,
                                                     ));
                                                     if let Err(_) = agg_tx.send((com, permit)) {
-                                                        error!(name, %agg_id, "分派命令失败");
+                                                        debug!(name, %agg_id, "分派命令失败");
                                                     }
                                                     caches.insert(agg_id, (agg_tx, Instant::now()));
                                                 }
-                                                Err(e) => {
-                                                    stream.respond(name, agg_id, com.com_id, com.span_id, e, permit).await;
+                                                Err(_) => {
+                                                    stream
+                                                        .respond(
+                                                            name,
+                                                            agg_id,
+                                                            com.com_id,
+                                                            com.span_id,
+                                                            UniResponse::CacheError,
+                                                            permit,
+                                                        )
+                                                        .await;
                                                 }
                                             }
                                         }
@@ -182,7 +211,7 @@ where
                         }.instrument(sp).await;
                     }
                     None => {
-                        info!(name, "发送端已关闭，聚合器稍后将停止工作");
+                        info!(name, "命令通道发送端已关闭，聚合器稍后将停止工作");
                         break;
                     }
                 }
@@ -217,7 +246,14 @@ where
                         if coms.contains(&com_id) {
                             warn!(name, %agg_id, "重复提交命令");
                             stream
-                                .respond(name, agg_id, com_id, span_id, UniError::Duplicate, permit)
+                                .respond(
+                                    name,
+                                    agg_id,
+                                    com_id,
+                                    span_id,
+                                    UniResponse::Duplicate,
+                                    permit,
+                                )
                                 .await;
                             return;
                         }
@@ -245,14 +281,28 @@ where
                                 Err(e) => {
                                     error!(name, %agg_id, cause = e.code(), "事件{e}");
                                     stream
-                                        .respond(name, agg_id, com_id, span_id, e, permit)
+                                        .respond(
+                                            name,
+                                            agg_id,
+                                            com_id,
+                                            span_id,
+                                            UniResponse::CodeError,
+                                            permit,
+                                        )
                                         .await;
                                 }
                             },
                             Err(e) => {
                                 error!(name, %agg_id, cause = e.code(), "{e}");
                                 stream
-                                    .respond(name, agg_id, com_id, span_id, e, permit)
+                                    .respond(
+                                        name,
+                                        agg_id,
+                                        com_id,
+                                        span_id,
+                                        UniResponse::CheckError,
+                                        permit,
+                                    )
                                     .await;
                             }
                         }

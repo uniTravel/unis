@@ -22,7 +22,7 @@ pub use verify::verify;
 
 use crate::Account;
 use unis::{
-    diagnose::UniError,
+    diagnose::CheckError,
     domain::{Command, CommandEnum, Event},
     macros::{command_enum, event_enum},
 };
@@ -48,7 +48,7 @@ impl CommandEnum for AccountCommand {
     type E = AccountEvent;
 
     #[inline(always)]
-    async fn apply(self, agg: &mut Self::A) -> Result<Self::E, UniError> {
+    async fn apply(self, agg: &mut Self::A) -> Result<Self::E, CheckError> {
         match self {
             AccountCommand::Create(com) => Ok(AccountEvent::Created(com.process(agg)?)),
             AccountCommand::Verify(com) => Ok(AccountEvent::Verified(com.process(agg)?)),

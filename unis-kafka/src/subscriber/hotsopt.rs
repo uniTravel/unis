@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use crate::config::subscriber::SubscriberConfig;
 use unis::{
+    UniResponse,
     diagnose::{UniError, WRITE},
     subscriber,
 };
@@ -73,7 +74,7 @@ impl subscriber::Stream for Stream {
 
     async fn warmed(&self, name: &'static str) {
         if let Err(_) = self.warmup_tx.send(self.partition) {
-            error!(name, "发送预热完成信号失败");
+            debug!(name, "预热分区通道接收端已关闭");
         }
     }
 
@@ -133,7 +134,7 @@ impl subscriber::Stream for Stream {
                                 drop(permit);
                                 error!(name, %agg_id, cause = WRITE, "事件写入失败，交出分区：{e}");
                                 if let Err(_) = unassign_tx.send(partition) {
-                                    error!(name, "发送解绑分区指令失败");
+                                    debug!(name, "解绑分区通道接收端已关闭");
                                 }
                             }
                             Err(_) => (),
@@ -156,15 +157,22 @@ impl subscriber::Stream for Stream {
                     _,
                 )) => {
                     error!(name, %agg_id, cause = WRITE, "事件写入失败：{e}");
-                    let e = UniError::WriteError(e.to_string());
-                    self.respond(name, agg_id, com_id, span_id, e, permit).await;
+                    self.respond(
+                        name,
+                        agg_id,
+                        com_id,
+                        span_id,
+                        UniResponse::WriteError,
+                        permit,
+                    )
+                    .await;
                     return false;
                 }
                 Err((e, _)) => {
                     drop(permit);
                     error!(name, %agg_id, cause = WRITE, "事件写入失败，交出分区：{e}");
                     if let Err(_) = self.unassign_tx.send(partition) {
-                        error!(name, "发送解绑分区指令失败");
+                        debug!(name, "解绑分区通道接收端已关闭");
                     }
                     return false;
                 }
@@ -178,7 +186,7 @@ impl subscriber::Stream for Stream {
         agg_id: Uuid,
         com_id: [u8; 16],
         span_id: [u8; 8],
-        e: UniError,
+        res: UniResponse,
         permit: OwnedSemaphorePermit,
     ) {
         let partition = self.partition;
@@ -187,7 +195,7 @@ impl subscriber::Stream for Stream {
         tokio::spawn(
             async move {
                 super::stream::respond(
-                    producer, name, partition, agg_id, com_id, span_id, e, permit,
+                    producer, name, partition, agg_id, com_id, span_id, res, permit,
                 )
                 .await;
             }

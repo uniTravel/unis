@@ -8,7 +8,6 @@ pub(crate) use name::NAME;
 pub use name::Name;
 
 use ahash::{AHashSet, RandomState};
-use dashmap::DashMap;
 use rkyv::{
     Archive, Deserialize,
     de::Pool,
@@ -17,151 +16,270 @@ use rkyv::{
 use std::{
     any::TypeId,
     sync::{
-        Arc,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
-use tokio::sync::OnceCell;
 use tokio::{
-    sync::{Mutex, Notify},
+    sync::{Notify, OnceCell, mpsc, watch},
     task::JoinSet,
 };
-use tracing::{error, info};
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
+use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
-use crate::domain::CommandEnum;
+use crate::domain::{Aggregate, CommandEnum};
 
-/// 应用上下文
-pub async fn context() -> &'static Context {
-    static CONTEXT: OnceCell<Arc<Context>> = OnceCell::const_new();
-    CONTEXT
-        .get_or_init(|| async {
-            let ctx = Arc::new(Context::new());
-            let ctx_clone = Arc::clone(&ctx);
-            #[cfg(feature = "reader")]
-            crate::reader::valkey::init()
-                .await
-                .expect("valkey ConnectionManager 初始化失败");
-            tokio::spawn(async move {
-                shutdown_signal().await;
-                ctx_clone.shutdown().await;
-            });
-            ctx
-        })
-        .await
+static APP: LazyLock<App> = LazyLock::new(|| {
+    let app_tasks = TaskTracker::new();
+    let (init_tx, init_rx) = mpsc::unbounded_channel::<Init>();
+    let (gate_tx, gate_rx) = watch::channel(Gate::Pending);
+    app_tasks.spawn(init(app_tasks.clone(), init_rx, gate_tx));
+    App::new(app_tasks, init_tx, gate_rx)
+});
+static TYPES: LazyLock<Mutex<AHashSet<&str>>> = LazyLock::new(|| Mutex::new(AHashSet::new()));
+
+/// 应用
+pub fn app() -> &'static App {
+    &APP
 }
 
-#[doc(hidden)]
-#[cfg(any(test, feature = "test-utils"))]
-pub fn test_context() -> &'static Context {
-    use std::sync::LazyLock;
-
-    static CONTEXT: LazyLock<Context> = LazyLock::new(|| Context::new());
-    &CONTEXT
+/// 启动闸门枚举
+#[derive(Clone, Copy, PartialEq)]
+pub enum Gate {
+    /// 挂起
+    Pending,
+    /// 放行
+    Release,
+    /// 取消
+    Cancel,
 }
 
-/// 应用上下文结构
-pub struct Context {
-    initiated: AtomicBool,
-    tasks: Mutex<JoinSet<()>>,
-    notify: Arc<Notify>,
+/// 初始化报告枚举
+pub enum Init {
+    /// 初始化
+    Initial,
+    /// 完成初始化
+    Initialized,
+    /// 启动应用任务
+    Launch(&'static str),
+    /// 启动应用任务成功
+    Success,
+    /// 启动失败
+    Fail,
 }
 
-impl Context {
-    fn new() -> Self {
+async fn init(
+    app_tasks: TaskTracker,
+    mut init_rx: mpsc::UnboundedReceiver<Init>,
+    gate_tx: watch::Sender<Gate>,
+) {
+    let mut initialized = false;
+    let mut count = 0;
+    let mut fail = false;
+    let mut aggs = AHashSet::new();
+    loop {
+        match init_rx.recv().await {
+            Some(rpt) => {
+                match rpt {
+                    Init::Initial => {
+                        count += 1;
+                    }
+                    Init::Initialized => {
+                        initialized = true;
+                    }
+                    Init::Launch(name) => {
+                        if !aggs.insert(name) {
+                            count += 1;
+                        }
+                    }
+                    Init::Success => {
+                        count -= 1;
+                    }
+                    Init::Fail => {
+                        count -= 1;
+                        fail = true;
+                    }
+                }
+                if initialized && count == 0 {
+                    if fail {
+                        if let Err(_) = gate_tx.send(Gate::Cancel) {
+                            debug!("启动闸门通道接收端已全部关闭");
+                        }
+                        app_tasks.close();
+                        return;
+                    } else {
+                        if let Err(_) = gate_tx.send(Gate::Release) {
+                            debug!("启动闸门通道接收端已全部关闭");
+                        }
+                        return;
+                    }
+                }
+            }
+            None => {
+                debug!("初始化通道发送端已全部关闭");
+                break;
+            }
+        }
+    }
+}
+
+/// 应用结构
+pub struct App {
+    init_tasks: TaskTracker,
+    app_tasks: TaskTracker,
+    root: CancellationToken,
+    init_tx: mpsc::UnboundedSender<Init>,
+    gate_rx: watch::Receiver<Gate>,
+    shut: AtomicBool,
+}
+
+impl App {
+    fn new(
+        app_tasks: TaskTracker,
+        init_tx: mpsc::UnboundedSender<Init>,
+        gate_rx: watch::Receiver<Gate>,
+    ) -> Self {
         Self {
-            initiated: AtomicBool::new(false),
-            tasks: Mutex::new(JoinSet::new()),
-            notify: Arc::new(Notify::new()),
+            init_tasks: TaskTracker::new(),
+            app_tasks,
+            root: CancellationToken::new(),
+            init_tx,
+            gate_rx,
+            shut: AtomicBool::new(false),
         }
     }
 
-    /// 启动特定聚合类型的订阅者
+    /// 获取取消凭据
+    pub fn cancellation(&'static self) -> CancellationToken {
+        self.root.clone()
+    }
+
+    /// 获取启动闸门
+    pub fn gate(&'static self) -> watch::Receiver<Gate> {
+        self.gate_rx.clone()
+    }
+
+    /// 检查应用是否就绪
+    pub fn ready(&'static self) -> bool {
+        *self.gate_rx.borrow() == Gate::Release
+    }
+
+    /// 发送初始化报告
+    pub fn send(&self, message: Init) {
+        if *self.gate_rx.borrow() == Gate::Pending {
+            if let Err(_) = self.init_tx.send(message) {
+                debug!("初始化通道接收端已关闭");
+            }
+        }
+    }
+
+    /// 初始化特定聚合类型的订阅者
     #[cfg(feature = "subscriber")]
-    pub async fn launch<C, S>(&'static self)
+    pub fn subscriber<C, S>(&'static self)
     where
         C: CommandEnum + Sync,
         <C as Archive>::Archived: Deserialize<C, Strategy<Pool, Error>>,
         <C::E as Archive>::Archived: rkyv::Deserialize<C::E, Strategy<Pool, Error>>,
         S: crate::subscriber::Subscriber<C::A, C, C::E>,
     {
-        let name = C::A::name();
-        if let Err(e) = S::launch(self).await {
-            error!(name, "{e}");
-            self.shutdown().await;
-            self.all_done().await;
-            panic!("异常退出订阅者初始设置")
+        let agg_type = std::any::type_name::<C::A>();
+        info!(agg_type, "初始化订阅者");
+        let mut types = TYPES.lock().unwrap();
+        if types.insert(agg_type) {
+            let handle = self.init_tasks.spawn(S::launch(self));
+            self.init_tasks.spawn(async move {
+                if let Err(e) = handle.await {
+                    error!(agg_type, "初始化订阅者错误：{e}");
+                    self.send(Init::Fail);
+                }
+            });
+            self.send(Init::Initial);
+        } else {
+            warn!(agg_type, "重复初始化订阅者");
         }
     }
 
-    /// 初始设置特定聚合类型的发送者
+    /// 初始化特定聚合类型的发送者
     #[cfg(feature = "sender")]
-    pub async fn setup<C, S>(&'static self) -> S
+    pub fn sender<C, S>(&'static self, sender: &'static OnceCell<S>)
     where
         C: CommandEnum + Sync,
         <C as Archive>::Archived: Deserialize<C, Strategy<Pool, Error>>,
         <C::E as Archive>::Archived: rkyv::Deserialize<C::E, Strategy<Pool, Error>>,
         S: crate::sender::Sender<C::A, C, C::E>,
     {
-        let name = C::A::name();
-        match S::new(self).await {
-            Ok(sender) => sender,
-            Err(e) => {
-                error!(name, "{e}");
-                self.shutdown().await;
-                self.all_done().await;
-                panic!("异常退出发送者初始设置")
-            }
+        let agg_type = std::any::type_name::<C::A>();
+        info!(agg_type, "初始化发送者");
+        let mut types = TYPES.lock().unwrap();
+        if types.insert(agg_type) {
+            let handle = self
+                .init_tasks
+                .spawn(async move { sender.get_or_init(|| S::new(self)).await });
+            self.init_tasks.spawn(async move {
+                if let Err(e) = handle.await {
+                    error!(agg_type, "初始化发送者错误：{e}");
+                    self.send(Init::Fail);
+                }
+            });
+            self.send(Init::Initial);
+        } else {
+            warn!(agg_type, "重复初始化发送者");
         }
     }
 
-    /// 启用无需通知优雅退出的异步任务
-    pub async fn spawn<Fut>(&self, task: Fut)
+    /// 启用异步任务
+    pub fn spawn<Fut>(&'static self, task: Fut)
     where
         Fut: Future<Output = ()> + Send + 'static,
     {
-        let mut tasks = self.tasks.lock().await;
-        tasks.spawn(task);
+        self.app_tasks.spawn(task);
     }
 
-    /// 启用需要通知优雅退出的异步任务
-    pub async fn spawn_notify<F, Fut>(&self, task: F)
-    where
-        F: FnOnce(Arc<Notify>) -> Fut + Send + 'static,
-        Fut: Future<Output = ()> + Send + 'static,
-    {
-        let mut tasks = self.tasks.lock().await;
-        let notify = Arc::clone(&self.notify);
-        tasks.spawn(task(notify));
-    }
-
-    async fn shutdown(&self) {
-        if self
-            .initiated
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::Relaxed)
-            .is_ok()
-        {
-            info!("开始优雅退出");
-            self.notify.notify_waiters();
+    fn shutdown(&self) {
+        if self.shut.swap(true, Ordering::Relaxed) {
+            warn!("重复关闭应用");
+            return;
         }
+        info!("开始优雅退出");
+        self.root.cancel();
+        self.app_tasks.close();
     }
 
     /// 等待所有后台任务优雅退出
-    pub async fn all_done(&self) {
-        let mut tasks = self.tasks.lock().await;
-        while let Some(result) = tasks.join_next().await {
-            if let Err(e) = result {
-                error!("后台任务发生错误：{e}");
-            }
-        }
+    pub async fn all_done(&'static self) {
+        let _ = tokio::spawn(async {
+            shutdown_signal().await;
+            self.shutdown();
+        });
+        info!("开始监听关闭信号");
+        self.init_tasks.close();
+        info!("等待应用完成初始化...");
+        self.init_tasks.wait().await;
+        info!("应用完成初始化");
+        self.send(Init::Initialized);
+
+        self.app_tasks.wait().await;
         info!("优雅退出所有后台任务");
     }
 
     #[doc(hidden)]
     #[cfg(any(test, feature = "test-utils"))]
-    pub async fn teardown(&self) {
-        self.shutdown().await;
-        self.all_done().await;
+    pub async fn setup(&'static self) {
+        self.init_tasks.close();
+        info!("等待应用完成初始化...");
+        self.init_tasks.wait().await;
+        info!("应用完成初始化");
+        self.send(Init::Initialized);
+    }
+
+    #[doc(hidden)]
+    #[cfg(any(test, feature = "test-utils"))]
+    pub async fn teardown(&'static self) {
+        self.shutdown();
+
+        self.app_tasks.wait().await;
+        info!("优雅退出所有后台任务");
     }
 }
 

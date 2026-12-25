@@ -12,15 +12,11 @@ use rkyv::{
     rancor::{Error, Strategy},
     util::AlignedVec,
 };
-use std::{
-    any::TypeId,
-    sync::{LazyLock, Mutex},
-};
 use tokio::sync::OwnedSemaphorePermit;
 use uuid::Uuid;
 
 use crate::{
-    app,
+    UniResponse, app,
     diagnose::UniError,
     domain::{Aggregate, CommandEnum, EventEnum},
 };
@@ -55,7 +51,7 @@ pub trait Stream: Send + Sync + 'static {
         agg_id: Uuid,
         com_id: [u8; 16],
         span_id: [u8; 8],
-        e: UniError,
+        res: UniResponse,
         permit: OwnedSemaphorePermit,
     ) -> impl Future<Output = ()> + Send;
 }
@@ -71,11 +67,8 @@ where
     <E as Archive>::Archived: Deserialize<E, Strategy<Pool, Error>>,
 {
     #[doc(hidden)]
-    fn launch(ctx: &'static app::Context) -> impl Future<Output = Result<(), String>>;
+    fn launch(app: &'static app::App) -> impl Future<Output = ()> + Send;
 }
-
-/// 订阅者类型集合
-pub static TYPES: LazyLock<Mutex<AHashSet<TypeId>>> = LazyLock::new(|| Mutex::new(AHashSet::new()));
 
 /// 命令消息结构
 pub struct Com<C>

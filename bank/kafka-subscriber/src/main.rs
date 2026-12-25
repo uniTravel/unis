@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 use tracing::level_filters::LevelFilter;
 use tracing_appender::non_blocking;
 use tracing_subscriber::{EnvFilter, Layer, Registry, layer::SubscriberExt};
+
 use unis_kafka::subscriber::{self, KafkaSubscriber};
 
 fn get_resource() -> Resource {
@@ -54,14 +55,24 @@ async fn main() {
         .with(fmt_layer);
     tracing::subscriber::set_global_default(subscriber).expect("设置全局追踪订阅者失败");
 
-    let app = Router::new().route("/health", get(|| async { StatusCode::OK }));
-
-    let ctx = subscriber::context().await;
-    ctx.launch::<_, KafkaSubscriber<AccountCommand>>().await;
-    ctx.launch::<_, KafkaSubscriber<TransactionCommand>>().await;
+    let app = subscriber::app();
+    let router = Router::new()
+        .route("/health", get(|| async { StatusCode::OK }))
+        .route(
+            "/ready",
+            get(|| async {
+                if app.ready() {
+                    StatusCode::OK
+                } else {
+                    StatusCode::SERVICE_UNAVAILABLE
+                }
+            }),
+        );
+    app.subscriber::<_, KafkaSubscriber<AccountCommand>>();
+    app.subscriber::<_, KafkaSubscriber<TransactionCommand>>();
     let listener = tokio::net::TcpListener::bind("0.0.0.0:7001").await.unwrap();
-    let _ = axum::serve(listener, app)
-        .with_graceful_shutdown(ctx.all_done())
+    let _ = axum::serve(listener, router)
+        .with_graceful_shutdown(app.all_done())
         .await;
     let _ = logger_provider.shutdown();
     let _ = tracer_provider.shutdown();

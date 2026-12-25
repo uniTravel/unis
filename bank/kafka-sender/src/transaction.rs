@@ -1,18 +1,23 @@
-use axum::{Extension, Router, extract::State, http::StatusCode};
+use axum::{Extension, Router, http::StatusCode};
 use domain::transaction::*;
-use std::sync::Arc;
+use tokio::sync::OnceCell;
+use utoipa::OpenApi;
+
 use unis::{axum::AxumCommand, sender::Sender, sender::UniKey};
 use unis_kafka::sender::KafkaSender;
-use utoipa::OpenApi;
+
+pub(crate) static SVC: OnceCell<KafkaSender<TransactionCommand>> = OnceCell::const_new();
+fn svc() -> &'static KafkaSender<TransactionCommand> {
+    SVC.get().expect("发送者未初始化")
+}
 
 /// 初始化交易期
 #[utoipa::path(post, path = "/init", request_body = InitPeriod)]
 pub async fn init<F>(
     Extension(key): Extension<UniKey>,
-    State(svc): State<Arc<KafkaSender<TransactionCommand>>>,
     AxumCommand(com, lang, _): AxumCommand<InitPeriod, F>,
 ) -> Result<Vec<u8>, (StatusCode, String)> {
-    let res = svc.apply(key, TransactionCommand::InitPeriod(com)).await;
+    let res = svc().apply(key, TransactionCommand::InitPeriod(com)).await;
     unis::axum::into(res, &lang)
 }
 
@@ -20,10 +25,9 @@ pub async fn init<F>(
 #[utoipa::path(post, path = "/open", request_body = OpenPeriod)]
 pub async fn open<F>(
     Extension(key): Extension<UniKey>,
-    State(svc): State<Arc<KafkaSender<TransactionCommand>>>,
     AxumCommand(com, lang, _): AxumCommand<OpenPeriod, F>,
 ) -> Result<Vec<u8>, (StatusCode, String)> {
-    let res = svc.apply(key, TransactionCommand::OpenPeriod(com)).await;
+    let res = svc().apply(key, TransactionCommand::OpenPeriod(com)).await;
     unis::axum::into(res, &lang)
 }
 
@@ -31,10 +35,9 @@ pub async fn open<F>(
 #[utoipa::path(post, path = "/set_limit", request_body = SetLimit)]
 pub async fn set_limit<F>(
     Extension(key): Extension<UniKey>,
-    State(svc): State<Arc<KafkaSender<TransactionCommand>>>,
     AxumCommand(com, lang, _): AxumCommand<SetLimit, F>,
 ) -> Result<Vec<u8>, (StatusCode, String)> {
-    let res = svc.apply(key, TransactionCommand::SetLimit(com)).await;
+    let res = svc().apply(key, TransactionCommand::SetLimit(com)).await;
     unis::axum::into(res, &lang)
 }
 
@@ -42,10 +45,9 @@ pub async fn set_limit<F>(
 #[utoipa::path(post, path = "/change_limit", request_body = ChangeLimit)]
 pub async fn change_limit<F>(
     Extension(key): Extension<UniKey>,
-    State(svc): State<Arc<KafkaSender<TransactionCommand>>>,
     AxumCommand(com, lang, _): AxumCommand<ChangeLimit, F>,
 ) -> Result<Vec<u8>, (StatusCode, String)> {
-    let res = svc.apply(key, TransactionCommand::ChangeLimit(com)).await;
+    let res = svc().apply(key, TransactionCommand::ChangeLimit(com)).await;
     unis::axum::into(res, &lang)
 }
 
@@ -53,10 +55,11 @@ pub async fn change_limit<F>(
 #[utoipa::path(post, path = "/set_trans_limit", request_body = SetTransLimit)]
 pub async fn set_trans_limit<F>(
     Extension(key): Extension<UniKey>,
-    State(svc): State<Arc<KafkaSender<TransactionCommand>>>,
     AxumCommand(com, lang, _): AxumCommand<SetTransLimit, F>,
 ) -> Result<Vec<u8>, (StatusCode, String)> {
-    let res = svc.apply(key, TransactionCommand::SetTransLimit(com)).await;
+    let res = svc()
+        .apply(key, TransactionCommand::SetTransLimit(com))
+        .await;
     unis::axum::into(res, &lang)
 }
 
@@ -64,10 +67,9 @@ pub async fn set_trans_limit<F>(
 #[utoipa::path(post, path = "/deposit", request_body = Deposit)]
 pub async fn deposit<F>(
     Extension(key): Extension<UniKey>,
-    State(svc): State<Arc<KafkaSender<TransactionCommand>>>,
     AxumCommand(com, lang, _): AxumCommand<Deposit, F>,
 ) -> Result<Vec<u8>, (StatusCode, String)> {
-    let res = svc.apply(key, TransactionCommand::Deposit(com)).await;
+    let res = svc().apply(key, TransactionCommand::Deposit(com)).await;
     unis::axum::into(res, &lang)
 }
 
@@ -75,10 +77,9 @@ pub async fn deposit<F>(
 #[utoipa::path(post, path = "/withdraw", request_body = Withdraw)]
 pub async fn withdraw<F>(
     Extension(key): Extension<UniKey>,
-    State(svc): State<Arc<KafkaSender<TransactionCommand>>>,
     AxumCommand(com, lang, _): AxumCommand<Withdraw, F>,
 ) -> Result<Vec<u8>, (StatusCode, String)> {
-    let res = svc.apply(key, TransactionCommand::Withdraw(com)).await;
+    let res = svc().apply(key, TransactionCommand::Withdraw(com)).await;
     unis::axum::into(res, &lang)
 }
 
@@ -86,10 +87,9 @@ pub async fn withdraw<F>(
 #[utoipa::path(post, path = "/transfer_in", request_body = TransferIn)]
 pub async fn transfer_in<F>(
     Extension(key): Extension<UniKey>,
-    State(svc): State<Arc<KafkaSender<TransactionCommand>>>,
     AxumCommand(com, lang, _): AxumCommand<TransferIn, F>,
 ) -> Result<Vec<u8>, (StatusCode, String)> {
-    let res = svc.apply(key, TransactionCommand::TransferIn(com)).await;
+    let res = svc().apply(key, TransactionCommand::TransferIn(com)).await;
     unis::axum::into(res, &lang)
 }
 
@@ -97,10 +97,9 @@ pub async fn transfer_in<F>(
 #[utoipa::path(post, path = "/transfer_out", request_body = TransferOut)]
 pub async fn transfer_out<F>(
     Extension(key): Extension<UniKey>,
-    State(svc): State<Arc<KafkaSender<TransactionCommand>>>,
     AxumCommand(com, lang, _): AxumCommand<TransferOut, F>,
 ) -> Result<Vec<u8>, (StatusCode, String)> {
-    let res = svc.apply(key, TransactionCommand::TransferOut(com)).await;
+    let res = svc().apply(key, TransactionCommand::TransferOut(com)).await;
     unis::axum::into(res, &lang)
 }
 
@@ -120,7 +119,6 @@ pub struct TransactionApi;
 
 unis::route_builder!(
     transaction,
-    KafkaSender<TransactionCommand>,
     [
         init,
         open,
@@ -135,10 +133,7 @@ unis::route_builder!(
 );
 
 pub async fn routes() -> Router {
-    let ctx = unis::app::context().await;
-    let svc = Arc::new(ctx.setup::<_, KafkaSender<TransactionCommand>>().await);
     Router::new()
         .nest("/rkyv/v1", rkyv_routes())
         .nest("/v1", json_routes())
-        .with_state(svc)
 }

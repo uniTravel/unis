@@ -8,7 +8,7 @@ use tokio::sync::OwnedSemaphorePermit;
 use tracing::{debug, error, info};
 use uuid::Uuid;
 
-use unis::diagnose::{UniError, WRITE};
+use unis::{UniResponse, diagnose::WRITE};
 
 pub async fn respond(
     producer: Arc<FutureProducer>,
@@ -17,10 +17,10 @@ pub async fn respond(
     agg_id: Uuid,
     com_id: [u8; 16],
     span_id: [u8; 8],
-    e: UniError,
+    res: UniResponse,
     permit: OwnedSemaphorePermit,
 ) {
-    let evt = e.to_string();
+    let evt = res.to_string();
     let record = FutureRecord::to(name)
         .payload(evt.as_bytes())
         .key(agg_id.as_bytes())
@@ -41,7 +41,7 @@ pub async fn respond(
                 })
                 .insert(Header {
                     key: "response",
-                    value: Some(&e.response().to_bytes()),
+                    value: Some(&res.to_bytes()),
                 }),
         );
 
@@ -52,7 +52,7 @@ pub async fn respond(
             timestamp: _,
         }) => {
             drop(permit);
-            info!(name, %agg_id, "成功反馈'{e}'");
+            info!(name, %agg_id, "成功反馈'{evt}'");
             debug!(name, %agg_id, "反馈写到分区 {partition} 偏移 {offset}");
         }
         Err((e, _)) => {

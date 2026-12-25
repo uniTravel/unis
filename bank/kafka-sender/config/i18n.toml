@@ -6,12 +6,10 @@
 "key" = "请求传入的键值有误"
 "check" = "命令无法应用到聚合"
 "code" = "序列化错误"
-"msg" = "消息处理错误"
-"write" = "写入流错误"
-"read" = "读取流错误"
-"send" = "发送命令错误"
-"response" = "命令结果反馈通道意外关闭"
 "cache" = "缓存错误"
+"send" = "发送命令错误"
+"write" = "写入流错误"
+"response" = "命令结果反馈通道意外关闭"
 "accepted" = "聚合命令已执行成功"
 
 [response.en]
@@ -22,12 +20,10 @@
 "key" = "key from request error"
 "check" = "check error"
 "code" = "encode/decode error"
-"msg" = "message error"
-"write" = "write error"
-"read" = "read error"
-"send" = "send error"
-"response" = "response channel closed"
 "cache" = "cache error"
+"send" = "send error"
+"write" = "write error"
+"response" = "response channel closed"
 "accepted" = "already accepted"
 
 [validation.zh]

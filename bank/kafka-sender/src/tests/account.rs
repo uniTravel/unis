@@ -2,7 +2,7 @@ use super::*;
 use domain::{Account, account::*};
 
 #[fixture]
-async fn app() -> &'static Router {
+async fn router() -> &'static Router {
     static CELL: OnceCell<Router> = OnceCell::const_new();
     CELL.get_or_init(|| async {
         LazyLock::force(&SETUP);
@@ -170,7 +170,7 @@ fn process(body: Bytes, mut state: Account) -> Account {
 
 #[rstest]
 #[tokio::test]
-async fn account_state_machine(#[future(awt)] app: &'static Router, ctx: &'static Context) {
+async fn account_state_machine(#[future(awt)] router: &'static Router, app: &'static App) {
     let (mut ref_state, transitions, _) = RefAccount::sequential_strategy(2..6)
         .new_tree(&mut TestRunner::default())
         .unwrap()
@@ -182,22 +182,22 @@ async fn account_state_machine(#[future(awt)] app: &'static Router, ctx: &'stati
         match transition {
             AccountCommand::Create(com) => {
                 let agg_id = Uuid::new_v4();
-                let (_, body) = apply(app, PATH, "create", agg_id, com).await;
+                let (_, body) = apply(router, PATH, "create", agg_id, com).await;
                 state = process(body, Account::new(agg_id));
             }
             AccountCommand::Verify(com) => {
-                let (_, body) = apply(app, PATH, "verify", state.id(), com).await;
+                let (_, body) = apply(router, PATH, "verify", state.id(), com).await;
                 state = process(body, state);
             }
             AccountCommand::Approve(com) => {
                 if ref_state.verified {
-                    let (_, body) = apply(app, PATH, "approve", state.id(), com).await;
+                    let (_, body) = apply(router, PATH, "approve", state.id(), com).await;
                     state = process(body, state);
                 }
             }
             AccountCommand::Limit(com) => {
                 if ref_state.approved {
-                    let (_, body) = apply(app, PATH, "limit", state.id(), com).await;
+                    let (_, body) = apply(router, PATH, "limit", state.id(), com).await;
                     state = process(body, state);
                 }
             }
@@ -212,12 +212,12 @@ async fn account_state_machine(#[future(awt)] app: &'static Router, ctx: &'stati
     assert_eq!(ref_state.approved, state.approved);
     assert_eq!(ref_state.limit, state.limit);
 
-    ctx.teardown().await;
+    app.teardown().await;
 }
 
 #[rstest]
 #[tokio::test]
-async fn stop_account_verified_false(#[future(awt)] app: &'static Router, ctx: &'static Context) {
+async fn stop_account_verified_false(#[future(awt)] router: &'static Router, app: &'static App) {
     let mut runner = TestRunner::default();
     let create = create().new_tree(&mut runner).unwrap().current();
     let verify = verify().new_tree(&mut runner).unwrap().current();
@@ -225,22 +225,22 @@ async fn stop_account_verified_false(#[future(awt)] app: &'static Router, ctx: &
     let approve = approve().new_tree(&mut runner).unwrap().current();
     let limit = limit().new_tree(&mut runner).unwrap().current();
     let agg_id = Uuid::new_v4();
-    apply(app, PATH, "create", agg_id, create).await;
-    apply(app, PATH, "verify", agg_id, false_verify).await;
+    apply(router, PATH, "create", agg_id, create).await;
+    apply(router, PATH, "verify", agg_id, false_verify).await;
 
-    let (s, _) = apply(app, PATH, "verify", agg_id, verify).await;
+    let (s, _) = apply(router, PATH, "verify", agg_id, verify).await;
     assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
-    let (s, _) = apply(app, PATH, "approve", agg_id, approve).await;
+    let (s, _) = apply(router, PATH, "approve", agg_id, approve).await;
     assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
-    let (s, _) = apply(app, PATH, "limit", agg_id, limit).await;
+    let (s, _) = apply(router, PATH, "limit", agg_id, limit).await;
     assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
 
-    ctx.teardown().await;
+    app.teardown().await;
 }
 
 #[rstest]
 #[tokio::test]
-async fn stop_account_approved_false(#[future(awt)] app: &'static Router, ctx: &'static Context) {
+async fn stop_account_approved_false(#[future(awt)] router: &'static Router, app: &'static App) {
     let mut runner = TestRunner::default();
     let create = create().new_tree(&mut runner).unwrap().current();
     let verify = verify().new_tree(&mut runner).unwrap().current();
@@ -249,61 +249,61 @@ async fn stop_account_approved_false(#[future(awt)] app: &'static Router, ctx: &
     let false_approve = false_approve().new_tree(&mut runner).unwrap().current();
     let limit = limit().new_tree(&mut runner).unwrap().current();
     let agg_id = Uuid::new_v4();
-    apply(app, PATH, "create", agg_id, create).await;
-    apply(app, PATH, "verify", agg_id, true_verify).await;
-    apply(app, PATH, "approve", agg_id, false_approve).await;
+    apply(router, PATH, "create", agg_id, create).await;
+    apply(router, PATH, "verify", agg_id, true_verify).await;
+    apply(router, PATH, "approve", agg_id, false_approve).await;
 
-    let (s, _) = apply(app, PATH, "verify", agg_id, verify).await;
+    let (s, _) = apply(router, PATH, "verify", agg_id, verify).await;
     assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
-    let (s, _) = apply(app, PATH, "approve", agg_id, approve).await;
+    let (s, _) = apply(router, PATH, "approve", agg_id, approve).await;
     assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
-    let (s, _) = apply(app, PATH, "limit", agg_id, limit).await;
+    let (s, _) = apply(router, PATH, "limit", agg_id, limit).await;
     assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
 
-    ctx.teardown().await;
+    app.teardown().await;
 }
 
 #[rstest]
 #[tokio::test]
-async fn state_account_created(#[future(awt)] app: &'static Router, ctx: &'static Context) {
+async fn state_account_created(#[future(awt)] router: &'static Router, app: &'static App) {
     let mut runner = TestRunner::default();
     let create = create().new_tree(&mut runner).unwrap().current();
     let approve = approve().new_tree(&mut runner).unwrap().current();
     let limit = limit().new_tree(&mut runner).unwrap().current();
     let agg_id = Uuid::new_v4();
-    apply(app, PATH, "create", agg_id, create).await;
+    apply(router, PATH, "create", agg_id, create).await;
 
-    let (s, _) = apply(app, PATH, "approve", agg_id, approve).await;
+    let (s, _) = apply(router, PATH, "approve", agg_id, approve).await;
     assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
-    let (s, _) = apply(app, PATH, "limit", agg_id, limit).await;
+    let (s, _) = apply(router, PATH, "limit", agg_id, limit).await;
     assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
 
-    ctx.teardown().await;
+    app.teardown().await;
 }
 
 #[rstest]
 #[tokio::test]
-async fn state_account_verified_true(#[future(awt)] app: &'static Router, ctx: &'static Context) {
+async fn state_account_verified_true(#[future(awt)] router: &'static Router, app: &'static App) {
     let mut runner = TestRunner::default();
     let create = create().new_tree(&mut runner).unwrap().current();
     let verify = verify().new_tree(&mut runner).unwrap().current();
     let true_verify = true_verify().new_tree(&mut runner).unwrap().current();
     let limit = limit().new_tree(&mut runner).unwrap().current();
     let agg_id = Uuid::new_v4();
-    apply(app, PATH, "create", agg_id, create).await;
-    apply(app, PATH, "verify", agg_id, true_verify).await;
+    apply(router, PATH, "create", agg_id, create).await;
+    apply(router, PATH, "verify", agg_id, true_verify).await;
 
-    let (s, _) = apply(app, PATH, "verify", agg_id, verify).await;
+    let (s, _) = apply(router, PATH, "verify", agg_id, verify).await;
     assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
-    let (s, _) = apply(app, PATH, "limit", agg_id, limit).await;
+    let (s, _) = apply(router, PATH, "limit", agg_id, limit).await;
     assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
 
-    ctx.teardown().await;
+    app.teardown().await;
 }
 
 #[rstest]
 #[tokio::test]
-async fn state_account_approved_true(#[future(awt)] app: &'static Router, ctx: &'static Context) {
+async fn state_account_approved_true(#[future(awt)] router: &'static Router, app: &'static App) {
     let mut runner = TestRunner::default();
     let create = create().new_tree(&mut runner).unwrap().current();
     let verify = verify().new_tree(&mut runner).unwrap().current();
@@ -311,38 +311,38 @@ async fn state_account_approved_true(#[future(awt)] app: &'static Router, ctx: &
     let approve = approve().new_tree(&mut runner).unwrap().current();
     let true_approve = true_approve().new_tree(&mut runner).unwrap().current();
     let agg_id = Uuid::new_v4();
-    apply(app, PATH, "create", agg_id, create).await;
-    apply(app, PATH, "verify", agg_id, true_verify).await;
-    apply(app, PATH, "approve", agg_id, true_approve).await;
+    apply(router, PATH, "create", agg_id, create).await;
+    apply(router, PATH, "verify", agg_id, true_verify).await;
+    apply(router, PATH, "approve", agg_id, true_approve).await;
 
-    let (s, _) = apply(app, PATH, "verify", agg_id, verify).await;
+    let (s, _) = apply(router, PATH, "verify", agg_id, verify).await;
     assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
-    let (s, _) = apply(app, PATH, "approve", agg_id, approve).await;
+    let (s, _) = apply(router, PATH, "approve", agg_id, approve).await;
     assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
 
-    ctx.teardown().await;
+    app.teardown().await;
 }
 
 #[rstest]
 #[tokio::test]
-async fn limit_account_restrict(#[future(awt)] app: &'static Router, ctx: &'static Context) {
+async fn limit_account_restrict(#[future(awt)] router: &'static Router, app: &'static App) {
     let mut runner = TestRunner::default();
     let create = create().new_tree(&mut runner).unwrap().current();
     let true_verify = true_verify().new_tree(&mut runner).unwrap().current();
     let true_approve = true_approve().new_tree(&mut runner).unwrap().current();
     let agg_id = Uuid::new_v4();
-    let (_, body) = apply(app, PATH, "create", agg_id, create).await;
+    let (_, body) = apply(router, PATH, "create", agg_id, create).await;
     let mut state = Account::new(agg_id);
     state = process(body, state);
-    let (_, body) = apply(app, PATH, "verify", agg_id, true_verify).await;
+    let (_, body) = apply(router, PATH, "verify", agg_id, true_verify).await;
     state = process(body, state);
-    let (_, body) = apply(app, PATH, "approve", agg_id, true_approve).await;
+    let (_, body) = apply(router, PATH, "approve", agg_id, true_approve).await;
     state = process(body, state);
     let mut com = limit().new_tree(&mut runner).unwrap().current();
     com.limit = state.limit;
 
-    let (s, _) = apply(app, PATH, "limit", agg_id, com).await;
+    let (s, _) = apply(router, PATH, "limit", agg_id, com).await;
     assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
 
-    ctx.teardown().await;
+    app.teardown().await;
 }

@@ -5,7 +5,6 @@ pub(crate) mod request;
 
 pub use request::{JsonFormat, RkyvFormat, UniKey};
 
-use ahash::AHashSet;
 use opentelemetry::{
     Context, SpanId, TraceFlags, TraceId,
     trace::{SpanContext, Status, TraceContextExt},
@@ -15,12 +14,8 @@ use rkyv::{
     de::Pool,
     rancor::{Error, Strategy},
 };
-use std::{
-    any::TypeId,
-    sync::{LazyLock, Mutex},
-};
 use tokio::sync::{mpsc::error::SendError, oneshot};
-use tracing::{error, info, info_span, warn};
+use tracing::{debug, error, info, info_span, warn};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 use uuid::Uuid;
 
@@ -30,7 +25,7 @@ use crate::{
 };
 
 /// 发送者特征
-pub trait Sender<A, C, E>: Sized + 'static
+pub trait Sender<A, C, E>: Sized + Send + Sync + 'static
 where
     A: Aggregate + app::Name,
     <A as Archive>::Archived: Deserialize<A, Strategy<Pool, Error>>,
@@ -40,7 +35,7 @@ where
     <E as Archive>::Archived: Deserialize<E, Strategy<Pool, Error>>,
 {
     #[doc(hidden)]
-    fn new(ctx: &'static app::Context) -> impl Future<Output = Result<Self, String>>;
+    fn new(app: &'static app::App) -> impl Future<Output = Self> + Send;
     /// 获取聚合名称
     fn name(&self) -> &'static str;
     /// 请求处理回复
@@ -78,14 +73,14 @@ where
             let _ = root_span.set_parent(cx);
             let cx = root_span.context();
             let cx_clone = cx.clone();
-            if let Err(e) = self.send(Todo::Reply {
+            if let Err(_) = self.send(Todo::Reply {
                 agg_id,
                 com_id,
                 cx,
                 com,
                 res_tx,
             }) {
-                panic!("聚合命令响应处理器已停止工作：{e}");
+                debug!(name, %agg_id, "发送命令失败");
             }
 
             let result = res_rx.await;
@@ -100,11 +95,6 @@ where
                     error!(name, %agg_id, "命令处理失败: {e}");
                     root_span.set_status(Status::error("发送命令失败"));
                     Err(UniResponse::SendError)
-                }
-                Ok(Err(e @ UniResponse::ReadError)) => {
-                    error!(name, %agg_id, "命令处理失败: {e}");
-                    root_span.set_status(Status::error("加载聚合事件流失败"));
-                    Err(UniResponse::ReadError)
                 }
                 Ok(Err(e @ UniResponse::WriteError)) => {
                     error!(name, %agg_id, "命令处理失败: {e}");
@@ -123,9 +113,6 @@ where
         }
     }
 }
-
-/// 发送者类型集合
-pub static TYPES: LazyLock<Mutex<AHashSet<TypeId>>> = LazyLock::new(|| Mutex::new(AHashSet::new()));
 
 /// 命令积压项
 pub enum Todo<A, C, E>

@@ -20,18 +20,14 @@ pub enum UniResponse {
     CheckError = 12,
     /// 序列化错误
     CodeError = 13,
-    /// 消息处理错误
-    MsgError = 14,
-    /// 写入流错误
-    WriteError = 15,
-    /// 读取流错误
-    ReadError = 16,
-    /// 发送命令错误
-    SendError = 17,
-    /// 命令结果反馈通道意外关闭
-    ResponseError = 18,
     /// 缓存错误
-    CacheError = 19,
+    CacheError = 14,
+    /// 发送命令错误
+    SendError = 15,
+    /// 写入流错误
+    WriteError = 16,
+    /// 命令结果反馈通道意外关闭
+    ResponseError = 17,
 }
 
 impl UniResponse {
@@ -47,12 +43,10 @@ impl UniResponse {
             11 => UniResponse::Duplicate,
             12 => UniResponse::CheckError,
             13 => UniResponse::CodeError,
-            14 => UniResponse::MsgError,
-            15 => UniResponse::WriteError,
-            16 => UniResponse::ReadError,
-            17 => UniResponse::SendError,
-            18 => UniResponse::ResponseError,
-            19 => UniResponse::CacheError,
+            14 => UniResponse::CacheError,
+            15 => UniResponse::SendError,
+            16 => UniResponse::WriteError,
+            17 => UniResponse::ResponseError,
             _ => panic!("转换命令处理结果枚举失败"),
         }
     }
@@ -74,12 +68,10 @@ impl std::fmt::Display for UniResponse {
             UniResponse::Duplicate => write!(f, "命令已执行成功"),
             UniResponse::CheckError => write!(f, "命令无法应用到聚合"),
             UniResponse::CodeError => write!(f, "序列化错误"),
-            UniResponse::MsgError => write!(f, "消息处理错误"),
-            UniResponse::WriteError => write!(f, "写入流错误"),
-            UniResponse::ReadError => write!(f, "读取流错误"),
-            UniResponse::SendError => write!(f, "发送命令错误"),
-            UniResponse::ResponseError => write!(f, "命令结果反馈通道意外关闭"),
             UniResponse::CacheError => write!(f, "缓存错误"),
+            UniResponse::SendError => write!(f, "发送命令错误"),
+            UniResponse::WriteError => write!(f, "写入流错误"),
+            UniResponse::ResponseError => write!(f, "命令结果反馈通道意外关闭"),
         }
     }
 }

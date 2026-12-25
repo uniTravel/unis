@@ -17,9 +17,10 @@ use std::sync::OnceLock;
 use tracing::level_filters::LevelFilter;
 use tracing_appender::non_blocking;
 use tracing_subscriber::{EnvFilter, Layer, Registry, layer::SubscriberExt};
-use unis::app;
 use utoipa::OpenApi;
 use utoipa_scalar::{Scalar, Servable};
+
+use unis_kafka::sender;
 
 fn get_resource() -> Resource {
     static RESOURCE: OnceLock<Resource> = OnceLock::new();
@@ -76,16 +77,27 @@ async fn main() {
         .with(fmt_layer);
     tracing::subscriber::set_global_default(subscriber).expect("设置全局追踪订阅者失败");
 
-    let app = Router::new()
+    let app = sender::app();
+    let router = Router::new()
         .route("/health", get(|| async { StatusCode::OK }))
+        .route(
+            "/ready",
+            get(|| async {
+                if app.ready() {
+                    StatusCode::OK
+                } else {
+                    StatusCode::SERVICE_UNAVAILABLE
+                }
+            }),
+        )
         .merge(account::routes().await)
         .merge(transaction::routes().await)
         .merge(Scalar::with_url("/", ApiDoc::openapi()));
-
-    let ctx = app::context().await;
+    app.sender(&account::SVC);
+    app.sender(&transaction::SVC);
     let listener = tokio::net::TcpListener::bind("0.0.0.0:7000").await.unwrap();
-    let _ = axum::serve(listener, app)
-        .with_graceful_shutdown(ctx.all_done())
+    let _ = axum::serve(listener, router)
+        .with_graceful_shutdown(app.all_done())
         .await;
     let _ = logger_provider.shutdown();
     let _ = tracer_provider.shutdown();

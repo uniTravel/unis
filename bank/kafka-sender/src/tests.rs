@@ -10,12 +10,14 @@ use std::sync::LazyLock;
 use tokio::sync::OnceCell;
 use tracing_appender::non_blocking;
 use tracing_subscriber::{EnvFilter, Registry, layer::SubscriberExt};
+use uuid::Uuid;
+
 use unis::{
-    app::{self, Context},
+    app::App,
     apply,
     domain::{Aggregate, Event, EventEnum},
 };
-use uuid::Uuid;
+
 static SETUP: LazyLock<()> = LazyLock::new(|| {
     let env_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("debug"));
     let (non_blocking, _guard) = non_blocking(std::io::stdout());
@@ -42,6 +44,6 @@ static SETUP: LazyLock<()> = LazyLock::new(|| {
 });
 
 #[fixture]
-fn ctx() -> &'static Context {
-    app::test_context()
+fn app() -> &'static App {
+    unis::app::app()
 }

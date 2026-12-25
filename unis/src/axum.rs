@@ -142,12 +142,10 @@ fn response(res: UniResponse, lang: &str) -> (StatusCode, String) {
         UniResponse::KeyError => (StatusCode::BAD_REQUEST, "key"),
         UniResponse::CheckError => (StatusCode::INTERNAL_SERVER_ERROR, "check"),
         UniResponse::CodeError => (StatusCode::INTERNAL_SERVER_ERROR, "code"),
-        UniResponse::MsgError => (StatusCode::INTERNAL_SERVER_ERROR, "msg"),
-        UniResponse::WriteError => (StatusCode::INTERNAL_SERVER_ERROR, "write"),
-        UniResponse::ReadError => (StatusCode::INTERNAL_SERVER_ERROR, "read"),
-        UniResponse::SendError => (StatusCode::INTERNAL_SERVER_ERROR, "send"),
-        UniResponse::ResponseError => (StatusCode::INTERNAL_SERVER_ERROR, "response"),
         UniResponse::CacheError => (StatusCode::INTERNAL_SERVER_ERROR, "cache"),
+        UniResponse::SendError => (StatusCode::INTERNAL_SERVER_ERROR, "send"),
+        UniResponse::WriteError => (StatusCode::INTERNAL_SERVER_ERROR, "write"),
+        UniResponse::ResponseError => (StatusCode::INTERNAL_SERVER_ERROR, "response"),
         UniResponse::Success => (StatusCode::OK, "_"),
         UniResponse::Duplicate => (StatusCode::ACCEPTED, "accepted"),
     };
@@ -175,8 +173,8 @@ pub fn into(
 /// 为聚合类型构造路由
 #[macro_export]
 macro_rules! route_builder {
-    ($agg:ident, $sender:ty, [$($com:ident), *]) => {
-        pub fn rkyv_routes() -> ::axum::Router<std::sync::Arc<$sender>> {
+    ($agg:ident, [$($com:ident), *]) => {
+        pub fn rkyv_routes() -> ::axum::Router {
             let mut router = ::axum::Router::new();
             $(
                 router = router.route(
@@ -187,7 +185,7 @@ macro_rules! route_builder {
             router.layer(::axum::middleware::from_fn(::unis::axum::key_middleware))
         }
 
-        pub fn json_routes() -> ::axum::Router<std::sync::Arc<$sender>> {
+        pub fn json_routes() -> ::axum::Router {
             let mut router = ::axum::Router::new();
             $(
                 router = router.route(
